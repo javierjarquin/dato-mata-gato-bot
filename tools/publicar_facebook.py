@@ -3,7 +3,9 @@
     python tools/publicar_facebook.py                       # muestra qué toca hoy (no publica)
     python tools/publicar_facebook.py --confirmar           # publica lo que ya toca (lo corre la tarea)
     python tools/publicar_facebook.py --canal papasia --ya --confirmar   # adelanta el siguiente lugar de hoy
-    python tools/publicar_facebook.py --canal papasia token <TOKEN_DE_USUARIO> [--pagina "Papás con IA"]
+    python tools/publicar_facebook.py token <TOKEN_DE_USUARIO>          # configura las dos páginas
+    python tools/publicar_facebook.py --canal papasia token <TOKEN> --pagina "Papás"   # solo una
+    python tools/publicar_facebook.py metricas                           # reproducciones, % visto, por hora
     python tools/publicar_facebook.py instalar | desinstalar
 
 TikTok va por Zernio (programar_zernio.py); Facebook, aparte y con su propio
@@ -22,8 +24,21 @@ duración no vence (solo si cambia la contraseña, se quita la app o se deja de
 ser admin); el subcomando `token` lo saca y lo guarda.
 
 Reel = start -> subir el archivo a rupload.facebook.com -> finish(PUBLISHED),
-con la etiqueta de IA de Meta (is_ai_generated). Texto = titulo + descripcion +
-hashtags del guion.json, igual que en TikTok.
+con la etiqueta de IA de Meta (is_ai_generated).
+
+Texto para Facebook (29/11/2026), no copia del de TikTok: en Facebook el
+alcance lo mueven los comentarios y que lo compartan, y los hashtags pesan
+poco. Abre con el gancho del guion + título, sigue la descripción, cierra con
+una pregunta a quien ve (de las que dice la voz; si no hay, una del canal) y
+lleva máximo 3 hashtags. Papasia siempre cierra con "no sustituye a tu pediatra".
+Primer comentario de la página: las fuentes del guion (las ligas), una vez que
+el Reel ya existe; si falla, se reintenta en las siguientes vueltas.
+
+Métricas: una vez al día (después de las 23:00) se guarda
+<canal>\facebook_metricas.csv con reproducciones, alcance, segundos vistos,
+% visto, reacciones y comentarios de cada Reel, con su hora y su tipo de lote,
+para decidir horas y formatos con datos. Las reproducciones y el tiempo visto
+piden el permiso read_insights en el token.
 
 Registro por canal: <canal>\\facebook_publicados.json. Aviso por Telegram (el
 bot de cada canal) al publicar y si algo falla. Corre en su propia tarea de
@@ -134,6 +149,81 @@ def titulo_guion(guion: Path) -> str:
     return json.loads(guion.read_text(encoding="utf-8")).get("titulo", "").strip()
 
 
+# ---------- texto del Reel y primer comentario ----------
+
+A_QUIEN_VE = re.compile(r"\b(tú|tu|tus|te|ti|usted|ustedes|conoces|sabías|has|harías|crees|opinas|cuéntanos|"
+                        r"cuéntame|dime)\b", re.I)
+PREGUNTA_DEL_CANAL = {
+    "datomatagato": "¿Tú qué opinas? Te leo en los comentarios.",
+    "papasia": "¿A tu bebé también le pasa? Cuéntanos en los comentarios.",
+}
+ETIQUETA_DEL_CANAL = {"datomatagato": "#DatoMataGato", "papasia": "#PapasPrimerizos"}
+AVISO_PEDIATRA = "Esto no sustituye la consulta con tu pediatra."
+MAX_HASHTAGS = 3
+
+
+def _lo_que_dice_la_voz(d: dict) -> list[str]:
+    textos = []
+    for p in (d.get("planos") or []) + (d.get("escenas") or []):
+        if isinstance(p, dict):
+            textos += [str(p[k]) for k in ("narracion", "texto") if isinstance(p.get(k), str)]
+    return textos
+
+
+def pregunta_a_quien_ve(d: dict) -> str | None:
+    """Una pregunta de la voz para cerrar el texto (nunca la del título):
+    primero una dirigida a quien ve ("¿En tu casa todavía ven sus películas?");
+    si no hay, la última de fondo de 4+ palabras ("¿Quién ganó con su muerte?"),
+    con la invitación a comentar. Las muletillas ("¿Y sabes qué?") no cuentan."""
+    titulo = (d.get("titulo") or "").strip().lower()
+    preguntas = [q.strip() for t in _lo_que_dice_la_voz(d) for q in re.findall(r"¿[^¿?]{6,160}\?", t)]
+    del_titulo = set(re.findall(r"\w+", titulo))
+    preguntas = [q for q in preguntas
+                 if len(set(re.findall(r"\w+", q.lower())) & del_titulo) < 0.6 * len(re.findall(r"\w+", q))]
+    for q in preguntas:
+        if A_QUIEN_VE.search(q):
+            return q
+    de_fondo = [q for q in preguntas if len(q.split()) >= 4]
+    return f"{de_fondo[-1]} Te leo en los comentarios." if de_fondo else None
+
+
+def texto_facebook(canal: str, d: dict) -> str:
+    titulo = (d.get("titulo") or "").strip()
+    gancho = d.get("gancho") if isinstance(d.get("gancho"), str) else ""
+    gancho = gancho.strip().rstrip(".")
+    primera = f"{gancho} · {titulo}" if gancho and gancho.lower() not in titulo.lower() else titulo
+    partes = [primera]
+    desc = (d.get("descripcion") or "").strip()
+    if desc and desc.lower() != titulo.lower():
+        partes.append(desc)
+    # Cerrar con una pregunta, salvo que la descripción ya le pregunte a quien ve.
+    ya_pregunta = any(A_QUIEN_VE.search(q) for q in re.findall(r"¿[^¿?]+\?", desc))
+    if not ya_pregunta:
+        partes.append(pregunta_a_quien_ve(d) or PREGUNTA_DEL_CANAL.get(canal, ""))
+    if canal == "papasia" and not re.search(r"sustituye", desc, re.I):
+        partes.append(AVISO_PEDIATRA)
+    etiquetas = [h if str(h).startswith("#") else f"#{h}" for h in d.get("hashtags", []) if str(h).strip()]
+    propia = ETIQUETA_DEL_CANAL.get(canal)
+    if propia:
+        etiquetas = [propia] + [e for e in etiquetas if e.lower() != propia.lower()]
+    if etiquetas:
+        partes.append(" ".join(etiquetas[:MAX_HASHTAGS]))
+    return "\n\n".join(p for p in partes if p)
+
+
+def comentario_fuentes(d: dict) -> str | None:
+    """Las ligas de las fuentes del guion (máximo 3), para el primer comentario."""
+    crudo = json.dumps([(d.get("_schema") or {}).get("fuentes"), d.get("fuentes")], ensure_ascii=False)
+    ligas = []
+    for u in re.findall(r"https?://[^\s\"'<>)\]]+", crudo):
+        u = u.rstrip(".,;:")
+        if u not in ligas:
+            ligas.append(u)
+    if not ligas:
+        return None
+    return "📚 Fuentes de este video:\n" + "\n".join(ligas[:3])
+
+
 # ---------- qué toca ----------
 
 SERIE = re.compile(r"^(.*?)\s*\((\d+)\s*/\s*(\d+)\)\s*$")
@@ -169,7 +259,8 @@ def motivo_para_no_publicar(c: pz.Canal, mp4: Path, guion: Path, ahora: float) -
     if d.get("verificar_antes_de_publicar"):
         return "tiene datos por verificar"
     vigencia = str((d.get("_schema") or {}).get("vigencia", "")).lower()
-    actualidad = vigencia in VIGENCIA_CORTA or lote.startswith(LOTES_DE_ACTUALIDAD)         or str(d.get("formato", "")).lower() in ("viral", "polemica", "noticia")
+    actualidad = (vigencia in VIGENCIA_CORTA or lote.startswith(LOTES_DE_ACTUALIDAD)
+                  or str(d.get("formato", "")).lower() in ("viral", "polemica", "noticia"))
     if actualidad and ahora - mp4.stat().st_mtime > DIAS_ACTUALIDAD * 86400:
         return f"tema de actualidad con más de {DIAS_ACTUALIDAD} días"
     return None
@@ -204,6 +295,15 @@ def una_vuelta(c: pz.Canal, confirmar: bool, adelantar: bool) -> None:
         return
     reg = pz.leer_json(registro_de(c), {"videos": {}, "lugares": {}})
     ahora = datetime.now(pz.TZ).replace(tzinfo=None)
+    if confirmar:
+        comentarios_pendientes(c, cred[1], reg)
+        if ahora.hour >= 23 and reg.get("metricas_dia") != ahora.date().isoformat():
+            try:
+                guardar_metricas(c, cred[1], reg)
+                reg["metricas_dia"] = ahora.date().isoformat()
+                pz.guardar_json(registro_de(c), reg)
+            except Exception as e:  # noqa: BLE001 -- las métricas nunca frenan la publicación
+                print(f"  (métricas: {e})")
     cola = candidatos(c, reg)
     hechos_hoy = [k for k, v in reg["lugares"].items() if k.startswith(ahora.date().isoformat()) and v.get("video")]
     print(f"{c.nombre}: {len(cola)} videos sin publicar en Facebook; hoy van {len(hechos_hoy)} de {len(LUGARES)}")
@@ -217,15 +317,20 @@ def una_vuelta(c: pz.Canal, confirmar: bool, adelantar: bool) -> None:
         return
     mp4, guion = primera_parte(cola[-1] if tipo == "nuevo" else cola[0], cola)
     titulo = titulo_guion(guion)
+    datos = json.loads(guion.read_text(encoding="utf-8"))
+    texto = texto_facebook(c.nombre, datos)
     print(f"  {clave} ({tipo}): {mp4.name}")
     if not confirmar:
+        print("\n" + "\n".join("    | " + l for l in texto.splitlines()))
+        if (com := comentario_fuentes(datos)):
+            print("    primer comentario:\n" + "\n".join("    | " + l for l in com.splitlines()))
         print("  Nada se envió (falta --confirmar).")
         return
     if not pz.tomar_candado(candado := c.raiz / "facebook_publicar.lock"):
         print("  otra corrida está publicando este canal")
         return
     try:
-        vid = publicar_reel(*cred, mp4, titulo, pz.texto_publicacion(guion))
+        vid = publicar_reel(*cred, mp4, titulo, texto)
     except Exception as e:  # noqa: BLE001
         estado = reg["lugares"].setdefault(clave, {})
         estado["intentos"] = estado.get("intentos", 0) + 1
@@ -245,19 +350,138 @@ def una_vuelta(c: pz.Canal, confirmar: bool, adelantar: bool) -> None:
     url = f"https://www.facebook.com/reel/{vid}"
     base = pz.base_video(mp4)
     reg["videos"][base] = {"videoId": vid, "url": url, "lugar": clave, "titulo": titulo, "archivo": str(mp4),
-                           "publicado": datetime.now(pz.TZ).isoformat(timespec="minutes")}
+                           "publicado": datetime.now(pz.TZ).isoformat(timespec="minutes"),
+                           **({"comentario": comentario_fuentes(datos), "comentario_estado": "pendiente"}
+                              if comentario_fuentes(datos) else {})}
     reg["lugares"][clave] = {"video": base, "videoId": vid}
     pz.guardar_json(registro_de(c), reg)
     print(f"  ✓ {url}")
     telegram(c, f"✅ Publicado en Facebook ({clave[-5:]}): {titulo}\n{url}")
 
 
+def comentarios_pendientes(c: pz.Canal, token: str, reg: dict) -> None:
+    """El primer comentario (fuentes) va cuando el Reel ya existe; Meta a veces
+    lo rechaza mientras procesa el video, así que se reintenta en cada vuelta.
+    Sin el permiso pages_manage_engagement (#200) quedan pendientes sin gastar
+    intentos y se vuelve a probar al día siguiente."""
+    hoy = datetime.now(pz.TZ).date().isoformat()
+    if reg.get("comentarios_sin_permiso") == hoy:
+        return
+    for base, v in reg["videos"].items():
+        if v.get("comentario_estado") != "pendiente":
+            continue
+        try:
+            r = graph("POST", f"{GRAPH}/{v['videoId']}/comments",
+                      {"message": v["comentario"], "access_token": token})
+            v.update(comentario_estado="hecho", comentarioId=r.get("id"))
+            print(f"  💬 comentario con fuentes en {base}")
+        except Exception as e:  # noqa: BLE001
+            if "(#200)" in str(e):
+                reg["comentarios_sin_permiso"] = hoy
+                pz.guardar_json(registro_de(c), reg)
+                print("  (comentarios: falta el permiso pages_manage_engagement en el token; mañana lo reintento)")
+                return
+            v["comentario_intentos"] = v.get("comentario_intentos", 0) + 1
+            if v["comentario_intentos"] >= INTENTOS_MAX:
+                v["comentario_estado"] = f"falló: {str(e)[:200]}"
+            print(f"  (comentario de {base}: {e})")
+        pz.guardar_json(registro_de(c), reg)
+
+
+METRICAS = ["blue_reels_play_count", "post_impressions_unique", "post_video_avg_time_watched",
+            "fb_reels_replay_count"]
+COLUMNAS = ["video", "titulo", "lugar", "hora", "tipo", "lote", "vigencia", "duracion_s", "reproducciones",
+            "alcance", "visto_prom_s", "pct_visto", "repeticiones", "reacciones", "comentarios", "url"]
+
+
+def _duracion(video: Path) -> float | None:
+    try:
+        r = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0",
+                            str(video)], capture_output=True, text=True, timeout=60)
+        return round(float(r.stdout.strip()), 1)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def leer_metricas(video_id: str, token: str) -> dict:
+    fila: dict = {}
+    try:
+        datos = graph("GET", f"{GRAPH}/{video_id}/video_insights",
+                      {"metric": ",".join(METRICAS), "access_token": token})["data"]
+        val = {x["name"]: (x.get("values") or [{}])[0].get("value") for x in datos}
+        fila.update(reproducciones=val.get("blue_reels_play_count"), alcance=val.get("post_impressions_unique"),
+                    repeticiones=val.get("fb_reels_replay_count"),
+                    visto_prom_s=round(val["post_video_avg_time_watched"] / 1000, 1)
+                    if isinstance(val.get("post_video_avg_time_watched"), (int, float)) else None)
+    except ErrorMeta as e:
+        fila["reproducciones"] = "sin permiso read_insights" if "read_insights" in str(e) else f"error: {e}"[:80]
+    r = graph("GET", f"{GRAPH}/{video_id}", {"fields": "comments.summary(true).limit(0),"
+                                                       "likes.summary(true).limit(0)", "access_token": token})
+    fila["comentarios"] = (r.get("comments") or {}).get("summary", {}).get("total_count")
+    fila["reacciones"] = (r.get("likes") or {}).get("summary", {}).get("total_count")
+    return fila
+
+
+def guardar_metricas(c: pz.Canal, token: str, reg: dict) -> Path:
+    import csv
+    guiones = pz.indice_guiones(c)
+    tipos = dict(LUGARES)
+    filas = []
+    for base, v in reg["videos"].items():
+        archivo = Path(v.get("archivo", ""))
+        g = guiones.get(pz.normalizar(v.get("titulo", "")))
+        vigencia = str(((json.loads(g.read_text(encoding="utf-8")).get("_schema") or {}) if g else {})
+                       .get("vigencia", "")) or None
+        hora = v.get("lugar", "")[-5:]
+        fila = {"video": base, "titulo": v.get("titulo"), "lugar": v.get("lugar"), "hora": hora,
+                "tipo": tipos.get(hora), "vigencia": vigencia, "url": v.get("url"),
+                "lote": archivo.relative_to(c.lotes).parts[0] if archivo.is_relative_to(c.lotes) else None,
+                "duracion_s": _duracion(archivo) if archivo.exists() else None,
+                **leer_metricas(v["videoId"], token)}
+        if isinstance(fila.get("visto_prom_s"), float) and fila.get("duracion_s"):
+            fila["pct_visto"] = round(100 * fila["visto_prom_s"] / fila["duracion_s"])
+        filas.append(fila)
+    salida = c.raiz / "facebook_metricas.csv"
+    with salida.open("w", newline="", encoding="utf-8-sig") as f:  # utf-8-sig: Excel lee los acentos
+        w = csv.DictWriter(f, fieldnames=COLUMNAS, extrasaction="ignore")
+        w.writeheader()
+        w.writerows(filas)
+    print(f"  métricas de {len(filas)} Reels -> {salida}")
+    return salida
+
+
+def resumen_metricas(c: pz.Canal) -> None:
+    import csv
+    from collections import defaultdict
+    ruta = c.raiz / "facebook_metricas.csv"
+    if not ruta.exists():
+        return print(f"{c.nombre}: todavía no hay {ruta.name}")
+    filas = list(csv.DictReader(ruta.open(encoding="utf-8-sig")))
+    print(f"\n{c.nombre}: {len(filas)} Reels")
+    for campo in ("hora", "lote"):
+        grupos = defaultdict(list)
+        for f in filas:
+            clave = f[campo] if campo == "hora" else re.sub(r"[-_]?\d{4}.*", "", f[campo] or "") or "fecha"
+            grupos[clave].append(f)
+        print(f"  por {campo}:")
+        for k, fs in sorted(grupos.items()):
+            def prom(col):
+                xs = [float(f[col]) for f in fs if f.get(col) and f[col].replace(".", "", 1).isdigit()]
+                return f"{sum(xs) / len(xs):.0f}" if xs else "—"
+            print(f"    {k:<14} {len(fs):>3} reels · reproducciones {prom('reproducciones'):>6} · "
+                  f"% visto {prom('pct_visto'):>4} · comentarios {prom('comentarios'):>4}")
+
+
 # ---------- token de página ----------
 
-def sacar_token(c: pz.Canal, token_usuario: str, nombre_pagina: str | None) -> None:
+PAGINA_DEL_CANAL = {"datomatagato": "dato", "papasia": "papás"}
+
+
+def sacar_token(canales: list[pz.Canal], token_usuario: str, nombre_pagina: str | None) -> None:
     """Token corto de usuario (Graph API Explorer, permisos pages_show_list,
-    pages_manage_posts, pages_read_engagement) -> de larga duración ->
-    token de página que no vence. Lo guarda en el .env del canal."""
+    pages_manage_posts, pages_read_engagement, pages_manage_engagement, read_insights) -> de larga
+    duración -> token de página que no vence, uno por canal, en su .env.
+    Para comentar como página hace falta también pages_manage_engagement."""
     base = dotenv_values(pz.RAIZ_BOT / ".env")
     app, secreto = base.get("META_APP_ID"), base.get("META_APP_SECRET")
     if not (app and secreto):
@@ -268,13 +492,19 @@ def sacar_token(c: pz.Canal, token_usuario: str, nombre_pagina: str | None) -> N
     paginas = graph("GET", f"{GRAPH}/me/accounts", {"access_token": largo, "fields": "id,name,access_token"})["data"]
     if not paginas:
         sys.exit("Ese usuario no administra ninguna página (o faltó marcar la página al dar permisos)")
-    elegida = [p for p in paginas if nombre_pagina and nombre_pagina.lower() in p["name"].lower()]
-    if len(elegida) != 1:
-        print("Páginas que administra:")
-        for p in paginas:
-            print(f"  {p['id']}  {p['name']}")
-        sys.exit("Repite con --pagina \"parte del nombre\" para elegir una sola")
-    p = elegida[0]
+    for c in canales:
+        busca = pz.normalizar(nombre_pagina or PAGINA_DEL_CANAL[c.nombre])
+        elegida = [p for p in paginas if busca in pz.normalizar(p["name"])]
+        if len(elegida) != 1:
+            print(f"{c.nombre}: no encontré una sola página con «{busca}». Páginas que administra:")
+            for p in paginas:
+                print(f"  {p['id']}  {p['name']}")
+            print("  (marca la página al dar permisos, o usa --canal X --pagina \"parte del nombre\")")
+            continue
+        _guardar_pagina(c, elegida[0])
+
+
+def _guardar_pagina(c: pz.Canal, p: dict) -> None:
     lineas = [l for l in (c.env.read_text(encoding="utf-8").splitlines() if c.env.exists() else [])
               if not l.startswith(("FACEBOOK_PAGE_ID=", "FACEBOOK_PAGE_TOKEN="))]
     lineas += [f"# Facebook: página «{p['name']}» ({datetime.now().date()}, tools/publicar_facebook.py token)",
@@ -300,7 +530,7 @@ def main() -> None:
         sys.stdout = sys.stderr = open(pz.ENTRADA_BASE / "facebook.log", "a", encoding="utf-8", buffering=1)
         print(f"--- {datetime.now(pz.TZ).isoformat(timespec='minutes')}")
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("accion", nargs="?", choices=["token", "instalar", "desinstalar"])
+    ap.add_argument("accion", nargs="?", choices=["token", "metricas", "instalar", "desinstalar"])
     ap.add_argument("token_usuario", nargs="?")
     ap.add_argument("--canal", choices=sorted(pz.CANALES), help="default: los dos")
     ap.add_argument("--pagina", help="con `token`: parte del nombre de la página")
@@ -313,9 +543,19 @@ def main() -> None:
         r = subprocess.run(["schtasks", "/delete", "/f", "/tn", TAREA], capture_output=True, text=True)
         return print((r.stdout or r.stderr).strip())
     if a.accion == "token":
-        if not (a.canal and a.token_usuario):
-            sys.exit("Uso: publicar_facebook.py --canal papasia token <TOKEN_DE_USUARIO> [--pagina NOMBRE]")
-        return sacar_token(pz.Canal(a.canal), a.token_usuario, a.pagina)
+        if not a.token_usuario:
+            sys.exit("Uso: publicar_facebook.py token <TOKEN_DE_USUARIO>  (o --canal X ... --pagina NOMBRE)")
+        if a.pagina and not a.canal:
+            sys.exit("--pagina va con --canal")
+        canales = [pz.Canal(a.canal)] if a.canal else [pz.Canal(n) for n in sorted(pz.CANALES)]
+        return sacar_token(canales, a.token_usuario, a.pagina)
+    if a.accion == "metricas":
+        for nombre in ([a.canal] if a.canal else sorted(pz.CANALES)):
+            c = pz.Canal(nombre)
+            if (cred := credenciales(c)):
+                guardar_metricas(c, cred[1], pz.leer_json(registro_de(c), {"videos": {}, "lugares": {}}))
+                resumen_metricas(c)
+        return None
     for nombre in ([a.canal] if a.canal else sorted(pz.CANALES)):
         try:
             una_vuelta(pz.Canal(nombre), a.confirmar, a.ya)

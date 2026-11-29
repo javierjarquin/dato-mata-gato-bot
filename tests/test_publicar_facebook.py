@@ -95,3 +95,48 @@ def test_no_salen_pruebas_ni_datos_sin_verificar_ni_actualidad_vieja(tmp_path):
     for lote, guion, dias, esperado in casos:
         c, mp4, g = _archivado(tmp_path, lote, guion, dias)
         assert fb.motivo_para_no_publicar(c, mp4, g, ahora) == esperado, lote
+
+
+# ---------- texto para Facebook ----------
+
+def test_texto_abre_con_gancho_cierra_con_pregunta_de_la_voz_y_3_hashtags():
+    d = {"titulo": "Caso Gisela Mota", "gancho": "LA MATARON AL DÍA SIGUIENTE",
+         "hashtags": ["#CasosReales", "#Morelos", "#Temixco", "#DatoMataGato"],
+         "planos": [{"narracion": "Era alcaldesa. ¿Y sabes qué? Duró un día."},
+                    {"narracion": "¿Quién ganó con su muerte?"}]}
+    t = fb.texto_facebook("datomatagato", d)
+    assert t.startswith("LA MATARON AL DÍA SIGUIENTE · Caso Gisela Mota")
+    assert "¿Quién ganó con su muerte? Te leo en los comentarios." in t  # no la muletilla
+    assert t.endswith("#DatoMataGato #CasosReales #Morelos")  # la del canal primero, máximo 3
+
+
+def test_prefiere_la_pregunta_a_quien_ve_y_no_repite_el_titulo():
+    d = {"titulo": "¿Por qué tu bebé hipa tanto?", "hashtags": [],
+         "escenas": [{"texto": "¿Por qué tu bebé hipa tanto después de comer?"},
+                     {"texto": "¿Qué pasa por dentro cuando el diafragma se mueve?"},
+                     {"texto": "¿A ti también te pasa en cada toma?"}]}
+    assert fb.pregunta_a_quien_ve(d) == "¿A ti también te pasa en cada toma?"
+
+
+def test_papasia_siempre_cierra_con_el_aviso_del_pediatra():
+    t = fb.texto_facebook("papasia", {"titulo": "¿Es normal?", "descripcion": "Lo que dice la AAP.",
+                                      "hashtags": ["#Bebes"]})
+    assert fb.AVISO_PEDIATRA in t
+    assert "¿A tu bebé también le pasa?" in t
+    t2 = fb.texto_facebook("papasia", {"titulo": "x", "descripcion": "Esto no sustituye a tu pediatra."})
+    assert fb.AVISO_PEDIATRA not in t2  # no lo repite
+
+
+def test_si_la_descripcion_ya_pregunta_no_agrega_otra():
+    t = fb.texto_facebook("datomatagato", {"titulo": "Doce uvas",
+                                           "descripcion": "La historia. ¿Tú también las comes a prisa?"})
+    assert t.count("¿") == 1
+
+
+def test_comentario_con_las_ligas_de_las_fuentes():
+    d = {"_schema": {"fuentes": {"a": "https://uno.mx/nota (página abierta, 22/09/2023)",
+                                 "b": "texto https://dos.gob.mx/x.html.", "c": "https://uno.mx/nota"}},
+         "fuentes": ["https://tres.org/y", "https://cuatro.org/z"]}
+    assert fb.comentario_fuentes(d).splitlines()[1:] == ["https://uno.mx/nota", "https://dos.gob.mx/x.html",
+                                                          "https://tres.org/y"]
+    assert fb.comentario_fuentes({"titulo": "sin fuentes"}) is None
