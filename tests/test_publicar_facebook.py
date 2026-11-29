@@ -63,3 +63,35 @@ def test_cada_canal_solo_con_su_propia_pagina(tmp_path, monkeypatch):
     monkeypatch.setattr(fb.pz, "RAIZ_BOT", tmp_path)
     assert fb.credenciales(fb.pz.Canal("datomatagato")) == ("dmg", "t-dmg")
     assert fb.credenciales(fb.pz.Canal("papasia")) is None  # nunca hereda la página de DMG
+
+
+def _archivado(tmp_path, lote, guion, dias):
+    c = fb.pz.Canal("datomatagato")
+    c.lotes = tmp_path / "lotes"
+    mp4 = c.lotes / lote / "v.mp4"
+    mp4.parent.mkdir(parents=True, exist_ok=True)
+    mp4.write_bytes(b"x")
+    g = tmp_path / f"g-{lote}.json"
+    g.write_text(json.dumps(guion), encoding="utf-8")
+    import os
+    import time
+    viejo = time.time() - dias * 86400
+    os.utime(mp4, (viejo, viejo))
+    return c, mp4, g
+
+
+def test_no_salen_pruebas_ni_datos_sin_verificar_ni_actualidad_vieja(tmp_path):
+    import time
+    ahora = time.time()
+    casos = [
+        ("poc-voz-javier-135", {"titulo": "a"}, 40, "lote de prueba"),
+        ("2026-09-18", {"titulo": "b", "verificar_antes_de_publicar": ["año exacto"]}, 60, "tiene datos por verificar"),
+        ("viral-20261017-0514", {"titulo": "c"}, 40, "tema de actualidad con más de 3 días"),
+        ("todos-20261122-2156", {"titulo": "d", "_schema": {"vigencia": "conversacion"}}, 7,
+         "tema de actualidad con más de 3 días"),
+        ("todos-20261128-2100", {"titulo": "e", "_schema": {"vigencia": "conversacion"}}, 1, None),
+        ("2026-09-20", {"titulo": "f", "_schema": {"vigencia": "perenne"}}, 70, None),  # true crime viejo sí
+    ]
+    for lote, guion, dias, esperado in casos:
+        c, mp4, g = _archivado(tmp_path, lote, guion, dias)
+        assert fb.motivo_para_no_publicar(c, mp4, g, ahora) == esperado, lote

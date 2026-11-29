@@ -154,11 +154,34 @@ def primera_parte(elegido: tuple[Path, Path], cola: list[tuple[Path, Path]]) -> 
     return min(partes, key=lambda x: x[0])[1]
 
 
+# Qué NO sale aunque esté archivado (29/11/2026, Javier preguntó si así se atrae audiencia):
+LOTES_DE_PRUEBA = ("prueba", "poc", "piloto", "comparacion")
+LOTES_DE_ACTUALIDAD = ("viral", "redes", "polemica", "noticia")
+VIGENCIA_CORTA = ("conversacion", "noticia")
+DIAS_ACTUALIDAD = 3  # como "polémica y viral: máximo 3 días"
+
+
+def motivo_para_no_publicar(c: pz.Canal, mp4: Path, guion: Path, ahora: float) -> str | None:
+    lote = mp4.relative_to(c.lotes).parts[0].lower() if mp4.is_relative_to(c.lotes) else ""
+    if lote.startswith(LOTES_DE_PRUEBA):
+        return "lote de prueba"
+    d = json.loads(guion.read_text(encoding="utf-8"))
+    if d.get("verificar_antes_de_publicar"):
+        return "tiene datos por verificar"
+    vigencia = str((d.get("_schema") or {}).get("vigencia", "")).lower()
+    actualidad = vigencia in VIGENCIA_CORTA or lote.startswith(LOTES_DE_ACTUALIDAD)         or str(d.get("formato", "")).lower() in ("viral", "polemica", "noticia")
+    if actualidad and ahora - mp4.stat().st_mtime > DIAS_ACTUALIDAD * 86400:
+        return f"tema de actualidad con más de {DIAS_ACTUALIDAD} días"
+    return None
+
+
 def candidatos(c: pz.Canal, reg: dict) -> list[tuple[Path, Path]]:
-    """Del más viejo al más nuevo, sin los ya publicados en Facebook."""
+    """Del más viejo al más nuevo, sin los ya publicados en Facebook ni los que
+    no deben salir (pruebas, datos sin verificar, actualidad vieja)."""
     ahora = time.time()
     return [(mp4, g) for mp4, g in pz.pendientes(c, reg["videos"], set())
-            if ahora - mp4.stat().st_mtime > RECIEN_ARCHIVADO_S]
+            if ahora - mp4.stat().st_mtime > RECIEN_ARCHIVADO_S
+            and not motivo_para_no_publicar(c, mp4, g, ahora)]
 
 
 def lugar_de_hoy(reg: dict, ahora: datetime, adelantar: bool) -> tuple[str, str] | None:
