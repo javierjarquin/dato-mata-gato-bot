@@ -1,0 +1,65 @@
+"""Facebook por la Graph API (tools/publicar_facebook.py), 29/11/2026."""
+import importlib.util
+import json
+import sys
+from datetime import datetime
+from pathlib import Path
+
+_TOOLS = Path(__file__).resolve().parents[1] / "tools"
+sys.path.insert(0, str(_TOOLS))
+_spec = importlib.util.spec_from_file_location("publicar_facebook", _TOOLS / "publicar_facebook.py")
+fb = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(fb)
+
+
+def test_dos_al_dia_y_solo_cuando_llega_la_hora():
+    reg = {"videos": {}, "lugares": {}}
+    assert fb.lugar_de_hoy(reg, datetime(2026, 11, 30, 12, 59), False) is None
+    assert fb.lugar_de_hoy(reg, datetime(2026, 11, 30, 13, 0), False) == ("2026-11-30 13:00", "nuevo")
+    reg["lugares"]["2026-11-30 13:00"] = {"video": "a"}
+    assert fb.lugar_de_hoy(reg, datetime(2026, 11, 30, 18, 0), False) is None
+    assert fb.lugar_de_hoy(reg, datetime(2026, 11, 30, 19, 5), False) == ("2026-11-30 19:00", "guardado")
+    reg["lugares"]["2026-11-30 19:00"] = {"video": "b"}
+    assert fb.lugar_de_hoy(reg, datetime(2026, 11, 30, 23, 0), False) is None  # nunca un tercero
+
+
+def test_lo_de_ayer_no_se_repone():
+    reg = {"videos": {}, "lugares": {}}  # ayer no salió nada (PC apagada)
+    assert fb.lugar_de_hoy(reg, datetime(2026, 12, 1, 9, 0), False) is None
+
+
+def test_adelantar_toma_el_siguiente_de_hoy():
+    reg = {"videos": {}, "lugares": {"2026-11-30 13:00": {"video": "a"}}}
+    assert fb.lugar_de_hoy(reg, datetime(2026, 11, 30, 9, 0), True) == ("2026-11-30 19:00", "guardado")
+
+
+def test_lugar_perdido_no_se_reintenta():
+    reg = {"videos": {}, "lugares": {"2026-11-30 13:00": {"perdido": True, "intentos": 4}}}
+    assert fb.lugar_de_hoy(reg, datetime(2026, 11, 30, 14, 0), False) is None
+
+
+def _video(tmp_path, nombre, titulo):
+    g = tmp_path / nombre / "guion.json"
+    g.parent.mkdir()
+    g.write_text(json.dumps({"titulo": titulo}), encoding="utf-8")
+    return (tmp_path / f"{nombre}.mp4", g)
+
+
+def test_una_serie_sale_en_orden(tmp_path):
+    p3 = _video(tmp_path, "c3", "Caso Ariadna Fernanda (3/3)")
+    p2 = _video(tmp_path, "c2", "Caso Ariadna Fernanda (2/3)")
+    p1 = _video(tmp_path, "c1", "Caso Ariadna Fernanda (1/3)")
+    otro = _video(tmp_path, "o", "Otro caso (1/2)")
+    cola = [otro, p2, p1, p3]
+    assert fb.primera_parte(p3, cola) == p1
+    assert fb.primera_parte(p3, [p2, p3]) == p2
+    suelto = _video(tmp_path, "s", "¿Por qué mi bebé hipa?")
+    assert fb.primera_parte(suelto, cola + [suelto]) == suelto
+
+
+def test_cada_canal_solo_con_su_propia_pagina(tmp_path, monkeypatch):
+    (tmp_path / ".env").write_text("FACEBOOK_PAGE_ID=dmg\nFACEBOOK_PAGE_TOKEN=t-dmg\n")
+    (tmp_path / ".env.papasia").write_text("TELEGRAM_BOT_TOKEN=x\n")
+    monkeypatch.setattr(fb.pz, "RAIZ_BOT", tmp_path)
+    assert fb.credenciales(fb.pz.Canal("datomatagato")) == ("dmg", "t-dmg")
+    assert fb.credenciales(fb.pz.Canal("papasia")) is None  # nunca hereda la página de DMG
