@@ -86,6 +86,29 @@ def credenciales(c: pz.Canal) -> tuple[str, str] | None:
     return None
 
 
+def lugares_de(c: pz.Canal) -> list[tuple[str, str]]:
+    """Los horarios del canal: FACEBOOK_HORARIOS en su .env ("10:00 guardado,13:00 nuevo,
+    19:00 guardado"; Dato Mata Gato va con 3 al día desde el 29/11/2026). Sin eso, LUGARES."""
+    crudo = (env_canal(c).get("FACEBOOK_HORARIOS") or "").strip()
+    if not crudo:
+        return LUGARES
+    out = []
+    for parte in crudo.split(","):
+        hora, _, tipo = parte.strip().partition(" ")
+        tipo = tipo.strip() or "guardado"
+        if not re.fullmatch(r"\d{2}:\d{2}", hora) or tipo not in ("nuevo", "guardado"):
+            raise ValueError(f"FACEBOOK_HORARIOS mal escrito en {c.env.name}: {parte!r}")
+        out.append((hora, tipo))
+    return sorted(out)
+
+
+def filtra(c: pz.Canal) -> bool:
+    """FACEBOOK_FILTRAR=0 en el .env del canal: salen TODOS los videos archivados, sin
+    los filtros de motivo_para_no_publicar (Javier para Dato Mata Gato, 29/11/2026:
+    "pon todos sin importar")."""
+    return (env_canal(c).get("FACEBOOK_FILTRAR") or "1").strip() != "0"
+
+
 def registro_de(c: pz.Canal) -> Path:
     return c.raiz / "facebook_publicados.json"
 
@@ -272,12 +295,13 @@ def candidatos(c: pz.Canal, reg: dict) -> list[tuple[Path, Path]]:
     ahora = time.time()
     return [(mp4, g) for mp4, g in pz.pendientes(c, reg["videos"], set())
             if ahora - mp4.stat().st_mtime > RECIEN_ARCHIVADO_S
-            and not motivo_para_no_publicar(c, mp4, g, ahora)]
+            and not (filtra(c) and motivo_para_no_publicar(c, mp4, g, ahora))]
 
 
-def lugar_de_hoy(reg: dict, ahora: datetime, adelantar: bool) -> tuple[str, str] | None:
+def lugar_de_hoy(reg: dict, ahora: datetime, adelantar: bool,
+                 lugares: list[tuple[str, str]] | None = None) -> tuple[str, str] | None:
     """El primer lugar de hoy que ya llegó (o, con `adelantar`, el siguiente) y no está hecho."""
-    for hora, tipo in LUGARES:
+    for hora, tipo in lugares or LUGARES:
         clave = f"{ahora.date().isoformat()} {hora}"
         estado = reg["lugares"].get(clave, {})
         if estado.get("video") or estado.get("perdido"):
@@ -306,8 +330,9 @@ def una_vuelta(c: pz.Canal, confirmar: bool, adelantar: bool) -> None:
                 print(f"  (métricas: {e})")
     cola = candidatos(c, reg)
     hechos_hoy = [k for k, v in reg["lugares"].items() if k.startswith(ahora.date().isoformat()) and v.get("video")]
-    print(f"{c.nombre}: {len(cola)} videos sin publicar en Facebook; hoy van {len(hechos_hoy)} de {len(LUGARES)}")
-    lugar = lugar_de_hoy(reg, ahora, adelantar)
+    lugares = lugares_de(c)
+    print(f"{c.nombre}: {len(cola)} videos sin publicar en Facebook; hoy van {len(hechos_hoy)} de {len(lugares)}")
+    lugar = lugar_de_hoy(reg, ahora, adelantar, lugares)
     if not lugar:
         print("  nada toca todavía")
         return
@@ -425,7 +450,7 @@ def leer_metricas(video_id: str, token: str) -> dict:
 def guardar_metricas(c: pz.Canal, token: str, reg: dict) -> Path:
     import csv
     guiones = pz.indice_guiones(c)
-    tipos = dict(LUGARES)
+    tipos = dict(lugares_de(c))
     filas = []
     for base, v in reg["videos"].items():
         archivo = Path(v.get("archivo", ""))

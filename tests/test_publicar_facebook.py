@@ -154,3 +154,17 @@ def test_token_encuentra_la_pagina_por_id_aunque_no_cambie_el_nombre(tmp_path, m
     fb.sacar_token([fb.pz.Canal("papasia"), fb.pz.Canal("datomatagato")], "corto", None)
     assert "FACEBOOK_PAGE_TOKEN=tp" in (tmp_path / ".env.papasia").read_text(encoding="utf-8")
     assert "FACEBOOK_PAGE_TOKEN=td" in (tmp_path / ".env").read_text(encoding="utf-8")
+
+
+def test_horarios_y_filtro_por_canal(tmp_path, monkeypatch):
+    """29/11/2026, Javier: Dato Mata Gato con 3 al día y todos los videos; papasia sigue igual."""
+    (tmp_path / ".env").write_text("FACEBOOK_HORARIOS=19:00 guardado,10:00 guardado,13:00 nuevo\n"
+                                   "FACEBOOK_FILTRAR=0\n")
+    (tmp_path / ".env.papasia").write_text("")
+    monkeypatch.setattr(fb.pz, "RAIZ_BOT", tmp_path)
+    dmg, papa = fb.pz.Canal("datomatagato"), fb.pz.Canal("papasia")
+    assert fb.lugares_de(dmg) == [("10:00", "guardado"), ("13:00", "nuevo"), ("19:00", "guardado")]
+    assert fb.lugares_de(papa) == fb.LUGARES and fb.filtra(papa) and not fb.filtra(dmg)
+    reg = {"videos": {}, "lugares": {"2026-11-30 10:00": {"video": "a"}, "2026-11-30 13:00": {"video": "b"}}}
+    assert fb.lugar_de_hoy(reg, datetime(2026, 11, 30, 19, 0), False, fb.lugares_de(dmg)) == \
+        ("2026-11-30 19:00", "guardado")  # el tercero del día
