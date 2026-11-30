@@ -112,3 +112,74 @@ def test_la_fabrica_usa_el_turno_unico(monkeypatch):
         raise AssertionError("tenía que cortar por el límite de Claude")
     except bot.LimiteDeClaude as exc:
         assert exc.slugs == ["guion-papasia-a"]
+
+
+# ---------- enfoque "así pasa" (29/11/2026) ----------
+
+def test_enfoque_de_la_primera_palabra():
+    assert pg.enfoque_de(None) == ("asipasa", None)
+    assert pg.enfoque_de("asipasa llanto") == ("asipasa", "llanto")
+    assert pg.enfoque_de("dudas") == ("dudas", None)
+    assert pg.enfoque_de("el hipo del bebé") == ("asipasa", "el hipo del bebé")
+
+
+def test_asi_pasa_propone_afirmaciones(monkeypatch):
+    pedidos = []
+
+    def pedir(texto, **_):
+        pedidos.append(texto)
+        return {"temas": [{"titulo": "¿Esto pasa cuando tu bebé llora sin parar?", "slug": "llora sin parar",
+                           "protagonista": "Bebe", "busqueda": "por qué llora el bebé"}]}
+
+    monkeypatch.setattr(pg.ia_gratis, "pedir", pedir)
+    t = pg.proponer(None, 1, "")
+    assert "Esto pasa cuando tu bebé" in pedidos[0] and "por dentro" in pedidos[0]
+    assert t[0]["titulo"] == "Esto pasa cuando tu bebé llora sin parar" and t[0]["enfoque"] == "asipasa"
+
+
+def test_dudas_sigue_como_antes(monkeypatch):
+    monkeypatch.setattr(pg.ia_gratis, "pedir", lambda texto, **_: {"temas": [
+        {"pregunta": "¿Por qué hipa tanto?", "slug": "hipo", "protagonista": "Bebe", "busqueda": "hipo bebé"}]})
+    t = pg.proponer("dudas", 1, "")
+    assert t[0]["titulo"] == "¿Por qué hipa tanto?" and t[0]["enfoque"] == "dudas"
+
+
+def test_la_instruccion_de_asi_pasa_pide_el_mecanismo_por_dentro():
+    t = {"titulo": "Esto pasa cuando tu bebé llora sin parar", "protagonista": "Bebe", "enfoque": "asipasa",
+         "notas": [], "datos": [], "slug": "guion-papasia-llora", "busqueda": "", "motivo": ""}
+    texto = pg.instruccion(t)
+    assert "ASÍ PASA" in texto and "POR DENTRO" in texto
+    assert "ASÍ PASA" not in pg.instruccion({**t, "enfoque": "dudas"})
+
+
+def test_asi_pasa_no_abre_con_pregunta(monkeypatch):
+    monkeypatch.setattr(pg.formula, "problemas", lambda guion: [
+        "la primera escena es la PREGUNTA que se hace un primerizo (con signos de pregunta)"])
+    t = {"enfoque": "asipasa", "notas": []}
+    con_pregunta = {"titulo": "Esto pasa cuando tu bebé llora", "escenas": [
+        {"id": "e1", "tiempo": "pregunta", "texto": "¿Tu bebé llora cada vez?"}]}
+    assert any("no con una pregunta" in p for p in pg.problemas(con_pregunta, t))
+    bien = {"titulo": "Esto pasa cuando tu bebé llora", "escenas": [
+        {"id": "e1", "tiempo": "pregunta", "texto": "Esto pasa cuando tu bebé llora sin parar."}]}
+    assert pg.problemas(bien, t) == []
+    assert len(pg.problemas(con_pregunta, {"enfoque": "dudas", "notas": []})) == 1  # en dudas sigue
+
+
+def test_medlineplus_prefiere_bebes_y_descarta_adultos(monkeypatch):
+    paginas = {
+        "https://medlineplus.gov/spanish/tremor.html":
+            '<a href="https://medlineplus.gov/spanish/ency/article/000762.htm">Temblor esencial</a>',
+        pg.MEDLINEPLUS_CENTRAL[0]:
+            '<a href="https://medlineplus.gov/spanish/ency/article/003292.htm">Reflejos en los bebés</a>'
+            '<a href="https://medlineplus.gov/spanish/ency/article/003293.htm">Reflejo de Moro</a>',
+    }
+
+    class R:
+        def __init__(self, text):
+            self.text = text
+
+    import httpx
+    monkeypatch.setattr(pg, "_temas_medlineplus", lambda termino: ["https://medlineplus.gov/spanish/tremor.html"])
+    monkeypatch.setattr(httpx, "get", lambda u, **k: R(paginas.get(u, "")))
+    r = pg.medlineplus({"busqueda": "temblor reflejo", "titulo": "Esto pasa cuando tu bebé tiembla"})
+    assert [x["titulo"] for x in r] == ["Reflejos en los bebés", "Reflejo de Moro"]  # sin "Temblor esencial"

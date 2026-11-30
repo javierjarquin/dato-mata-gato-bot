@@ -857,7 +857,7 @@ async def _guiones_papasia(avisador, tema: str | None, cantidad: int,
                 exc.slugs = [g["slug"] for g in buenos]
                 raise exc
             return buenos, [g.sesion for g in hechos]
-    texto = instruccion_papasia.instruccion(cantidad, tema, ya, ligera=ligera)
+    texto = instruccion_papasia.instruccion(cantidad, papasia_guion.tema_para_sesion(tema), ya, ligera=ligera)
     buenos, sesiones = await _escribir_y_rescatar(
         avisador, "la duda de primerizos", texto, cantidad, "guion-papasia-",
         problemas_papasia, ligera)
