@@ -842,9 +842,12 @@ BOT_COMMANDS = [
 # Gato aceptaba /papasia.
 HELP_PAPASIA = """Canal PAPASIA — para papás y mamás primerizos.
 
-/papasia [cantidad] [tema]
-  Una preocupación de las primeras semanas ("¿por qué llora a la misma hora cada
-  tarde?"), contestada con lo que dicen las instituciones de salud. Video 3D
+/papasia [cantidad] [días] [asipasa | dudas] [tema]
+  "asipasa" (default desde el 29/11/2026): «Esto pasa cuando tu bebé llora sin
+  parar» y la explicación de lo que pasa por dentro. "dudas": una preocupación
+  de las primeras semanas ("¿por qué llora a la misma hora cada tarde?").
+  Ejemplos: /papasia 10 3 · /papasia 10 3 asipasa llanto · /papasia 5 dudas
+  Las dos, con lo que dicen las instituciones de salud. Video 3D
   estilo juguete (bebé, cuna, biberón), con la voz Viral C.
   La IA gratis lee a la AAP y MedlinePlus; Claude solo escribe (un turno por
   guion). Es salud infantil, así que la revisión rechaza sola lo que no se puede
@@ -874,7 +877,7 @@ vez entre los dos canales: si el otro está trabajando, este espera.
 /ayuda o /help — vuelve a mostrar este mensaje."""
 
 BOT_COMMANDS_PAPASIA = [
-    ("papasia", "Papás primerizos [cantidad] [días TikTok] [tema] (video 3D)"),
+    ("papasia", "Papás primerizos [cantidad] [días TikTok] [asipasa|dudas] [tema] (video 3D)"),
     ("fabrica", "Cómo va el lote de este canal"),
     ("pararfabrica", "Detener el lote de este canal"),
     ("estatus", "Ver si hay algo corriendo"),
@@ -1394,8 +1397,11 @@ async def cmd_tradicion(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
 async def cmd_papasia(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Lote del canal PAPASIA (12/11/2026), para papás y mamás primerizos: video 3D.
 
-    Uso: /papasia [cantidad] [tema...]   ·   /papasia 2 el hipo del bebé
-         /papasia 2                      → Claude escoge dudas de las primeras semanas
+    Uso: /papasia [cantidad] [días] [asipasa|dudas] [tema...]
+         /papasia 10 3                   → "así pasa" (default desde el 29/11/2026): «Esto pasa
+                                           cuando tu bebé …» y la explicación por dentro
+         /papasia 10 3 asipasa llanto    → lo mismo, todo sobre el llanto
+         /papasia 10 3 dudas             → lo de antes: la duda de primerizo y su respuesta
 
     Es otro canal, con su propio bot de Telegram y su propia voz (Viral C). No
     entra en /lotegrande: se pide a mano para no quitarle producción a Dato Mata

@@ -67,6 +67,52 @@ QUE_SACAR = ("Saca de 6 a 10 datos para un video que le contesta esta duda a un 
              "nada de ella.")
 
 
+# --- Enfoques (29/11/2026) -------------------------------------------------------
+# "asipasa" (Javier: "que explique cómo actúan y cómo pasan las cosas en los
+# bebés: esto pasa cuando llora sin parar... y se procede la explicación"): el
+# título es una afirmación y el video explica el mecanismo, con la escena por
+# dentro. "dudas" es lo de antes: una pregunta de primerizo y su respuesta.
+# Se pide con la primera palabra del tema: /papasia 10 3 dudas · /papasia 10 3
+# asipasa llanto. Sin palabra, "asipasa".
+ENFOQUES = ("asipasa", "dudas")
+ENFOQUE_DEFAULT = "asipasa"
+
+SITUACIONES = ("llora sin parar, se sobresalta dormido, puja y se pone rojo, respira rápido y hace pausas "
+               "dormido, aprieta tu dedo, se le cruzan los ojos, estornuda mucho, hipa, se chupa las manos, "
+               "le tiembla la barbilla, se arquea al comer, duerme de día y despierta de noche, voltea a "
+               "la luz, se calma con ruido blanco, busca el pecho con la boca")
+
+INSTRUCCION_ASI_PASA = (
+    "ENFOQUE «ASÍ PASA» (esto manda sobre lo de arriba donde choque)\n"
+    "Este video NO contesta una duda: EXPLICA qué pasa en el cuerpo del bebé cuando hace algo que todo "
+    "papá ve. El título es una afirmación, sin signos de pregunta: «Esto pasa cuando tu bebé …».\n"
+    "- tiempo \"pregunta\": la voz abre con esa misma frase como gancho, en afirmación (nunca como "
+    "pregunta), y promete la explicación en pocas palabras (\"y no es lo que crees\", \"te lo enseño por "
+    "dentro\").\n"
+    "- tiempo \"respuesta\": el mecanismo paso a paso y en orden: qué se activa primero, qué pasa "
+    "después y por qué el bebé reacciona así. Va con la escena POR DENTRO (Cerebro, Panza o Pulmones) y "
+    "con pestañas \"paso\" (1, 2, 3) que sigan a la voz.\n"
+    "- Todo lo demás igual: lo normal, los números, cuándo llamar al pediatra (obligatorio) y el cierre.\n\n")
+
+
+def enfoque_de(tema: str | None) -> tuple[str, str | None]:
+    """("asipasa", "llanto") de "asipasa llanto"; sin palabra de enfoque, el default."""
+    palabras = (tema or "").split()
+    if palabras and palabras[0].lower() in ENFOQUES:
+        return palabras[0].lower(), " ".join(palabras[1:]) or None
+    return ENFOQUE_DEFAULT, tema or None
+
+
+def tema_para_sesion(tema: str | None) -> str | None:
+    """El tema que entiende la sesión con herramientas (cuando no hay expediente)."""
+    enfoque, resto = enfoque_de(tema)
+    if enfoque == "dudas":
+        return resto
+    return ("ENFOQUE «ASÍ PASA»: títulos en afirmación, «Esto pasa cuando tu bebé …», y el video explica el "
+            "mecanismo por dentro (qué se activa, en qué orden, por qué reacciona así), no una duda. "
+            + (f"Sobre: {resto}." if resto else f"Situaciones como: {SITUACIONES}."))
+
+
 # --- 1 y 2. El expediente, sin Claude -------------------------------------------
 
 def _slug(texto: str) -> str:
@@ -79,35 +125,59 @@ def _de_institucion(liga: str) -> bool:
     return any(casa == d or casa.endswith("." + d) for d in formula.FUENTES_BUENAS)
 
 
-def proponer(tema: str | None, cuantos: int, ya_hechos: str) -> list[dict]:
-    """Las dudas de primerizos, escogidas por la IA gratis."""
+def _pedido(enfoque: str, tema: str | None, cuantos: int, ya_hechos: str) -> str:
+    comunes = ("NO propongas temas de vacunas, medicamentos, ni enfermedades que haya que diagnosticar.\n"
+               "El protagonista es \"Bebe\", o \"Biberon\" si el tema es de alimentación.\n"
+               f"No repitas nada de lo ya hecho:\n{ya_hechos[:4000]}\n\n")
+    if enfoque == "asipasa":
+        sobre = (f"todas sobre esto: {tema} (cada una una situación distinta)" if tema else
+                 f"de los primeros meses, situaciones como: {SITUACIONES}")
+        return (
+            f"Busco {cuantos} temas para videos cortos en español de México para papás y mamás PRIMERIZOS "
+            "que EXPLIQUEN cómo funciona el cuerpo de un bebé y por qué actúa como actúa: algo que todo papá "
+            "ve en su bebé y no entiende, y lo que pasa por dentro (el cerebro, los reflejos, la panza, los "
+            f"pulmones), que las instituciones de salud explican claro. Temas {sobre}.\n" + comunes +
+            'Responde JSON: {"temas": [{"titulo": "Esto pasa cuando tu bebé <la situación, en presente, de 3 '
+            'a 8 palabras; siempre «tu bebé», nunca el nombre del protagonista>", "slug": "<2 a 4 palabras, minúsculas>", "protagonista": "Bebe|Biberon", '
+            '"busqueda": "<3 a 6 palabras para buscar por qué pasa en la web de pediatría, en español>", '
+            '"por_que": "<una línea: qué pasa por dentro>"}]} con exactamente '
+            f"{cuantos} temas, el mejor primero.")
     sobre = (f"todas sobre esto: {tema} (cada una una duda distinta)" if tema else
              "de las primeras doce semanas: el llanto, el sueño, las tomas, el hipo, los sobresaltos, la "
              "popó, el peso, la costra láctea, el ombligo, los estornudos, la piel")
-    r = ia_gratis.pedir(
+    return (
         f"Busco {cuantos} temas para videos cortos en español de México para papás y mamás PRIMERIZOS: una "
         "preocupación real de quien acaba de tener su primer bebé, de las que se buscan en el celular de "
-        f"madrugada, y que las instituciones de salud contestan claro. Temas {sobre}.\n"
-        "NO propongas temas de vacunas, medicamentos, ni enfermedades que haya que diagnosticar.\n"
-        "El protagonista es \"Bebe\", o \"Biberon\" si el tema es de alimentación.\n"
-        f"No repitas nada de lo ya hecho:\n{ya_hechos[:4000]}\n\n"
+        f"madrugada, y que las instituciones de salud contestan claro. Temas {sobre}.\n" + comunes +
         'Responde JSON: {"temas": [{"pregunta": "¿…?, como la diría un papá primerizo", "slug": "<2 a 4 '
         'palabras, minúsculas>", "protagonista": "Bebe|Biberon", "busqueda": "<3 a 6 palabras para buscarlo '
         'en la web de pediatría, en español>", "por_que": "<una línea>"}]} con exactamente '
-        f"{cuantos} temas, el mejor primero.",
+        f"{cuantos} temas, el mejor primero.")
+
+
+def proponer(tema: str | None, cuantos: int, ya_hechos: str) -> list[dict]:
+    """Los temas del lote, escogidos por la IA gratis según el enfoque (ver ENFOQUES)."""
+    enfoque, tema = enfoque_de(tema)
+    r = ia_gratis.pedir(
+        _pedido(enfoque, tema, cuantos, ya_hechos),
         rapido=True,  # el 15/11/2026 el modelo fuerte se quedó colgado 5 min; el rápido contesta en 1 s
         local=False, reintentos=1)
     temas = []
     for t in (r.get("temas") if isinstance(r, dict) else r) or []:
-        if not (isinstance(t, dict) and str(t.get("pregunta", "")).strip()):
+        if not isinstance(t, dict):
             continue
-        slug = _slug(t.get("slug") or t["pregunta"])
-        if not slug or any(p.search(t["pregunta"]) for p, _ in formula.PROHIBIDO[:2] + formula.PROHIBIDO[5:]):
+        titulo = str(t.get("titulo") or t.get("pregunta") or "").strip()
+        if not titulo:
             continue
-        temas.append({"titulo": t["pregunta"].strip(), "slug": PREFIJO + slug,
+        if enfoque == "asipasa":
+            titulo = titulo.replace("¿", "").replace("?", "").strip()
+        slug = _slug(t.get("slug") or titulo)
+        if not slug or any(p.search(titulo) for p, _ in formula.PROHIBIDO[:2] + formula.PROHIBIDO[5:]):
+            continue
+        temas.append({"titulo": titulo, "slug": PREFIJO + slug, "enfoque": enfoque,
                       "protagonista": t.get("protagonista") if t.get("protagonista") in formula.PROTAGONISTAS
                       else "Bebe",
-                      "busqueda": str(t.get("busqueda") or t["pregunta"]).strip(),
+                      "busqueda": str(t.get("busqueda") or titulo).strip(),
                       "motivo": str(t.get("por_que", ""))})
     return temas
 
@@ -124,12 +194,85 @@ def _misma(liga: str) -> str:
     return unquote(liga).split("?")[0].rstrip("/").lower()
 
 
+# MedlinePlus (29/11/2026): el buscador oficial de la Biblioteca Nacional de
+# Medicina de EE. UU. no tiene cuota ni bloquea, a diferencia de DuckDuckGo (bloquea
+# a la tercera consulta) y Groq (se acaba su cuota del día). Da páginas de TEMA
+# (amplias); de cada una se toman los artículos de su enciclopedia en español
+# cuyo título toca la situación ("Reflejos en los bebés", "Llanto excesivo en
+# bebés"). La página central del recién nacido enlaza 23 de esos artículos.
+MEDLINEPLUS_BUSCA = "https://wsearch.nlm.nih.gov/ws/query"
+MEDLINEPLUS_CENTRAL = ("https://medlineplus.gov/spanish/infantandnewborncare.html",)
+_ENCY = re.compile(r'href="(https://medlineplus\.gov/spanish/ency/(?:article|patientinstructions)/\d+\.htm)"'
+                   r'[^>]*>([^<]{3,120})<')
+# No distinguen un tema de otro: casi todo artículo de bebés las trae.
+_GENERICAS = {"bebe", "bebes", "recie", "nacid", "ninos", "nino", "infan", "esto", "pasa", "cuand", "porqu",
+              "lacta", "neona"}
+
+
+_DE_BEBES = re.compile(r"\b(bebe|recien nacid|lactant|infant|nino)")
+
+
+def _plano(texto: str) -> str:
+    return unicodedata.normalize("NFKD", str(texto)).encode("ascii", "ignore").decode().lower()
+
+
+def _raices(texto: str) -> set[str]:
+    """Las palabras de 4+ letras sin acentos, cortadas a 5 (reflejo = reflejos)."""
+    return {w[:5] for w in re.findall(r"[a-z]{4,}", _plano(texto))} - _GENERICAS
+
+
+def _temas_medlineplus(termino: str) -> list[str]:
+    import httpx
+    try:
+        r = httpx.get(MEDLINEPLUS_BUSCA, params={"db": "healthTopicsSpanish", "term": termino, "retmax": 3},
+                      timeout=20)
+        return re.findall(r'url="([^"]+)"', r.text)
+    except httpx.HTTPError:
+        return []
+
+
+def medlineplus(t: dict) -> list[dict]:
+    """Artículos de la enciclopedia de MedlinePlus que tocan el tema, el más cercano primero."""
+    import html
+
+    import httpx
+    buscadas = _raices(t["busqueda"] + " " + t["titulo"])
+    temas: list[str] = []
+    # La búsqueda es literal: la frase entera, y si no da, palabra por palabra.
+    for termino in [t["busqueda"]] + [w for w in t["busqueda"].split() if len(w) >= 5]:
+        temas += [u for u in _temas_medlineplus(termino) if u not in temas]
+        if len(temas) >= 3:
+            break
+    out: dict[str, dict] = {}
+    for u in temas[:3] + list(MEDLINEPLUS_CENTRAL):
+        try:
+            pagina = httpx.get(u, headers=expediente.NAVEGADOR, timeout=20, follow_redirects=True).text
+        except httpx.HTTPError:
+            continue
+        central = u in MEDLINEPLUS_CENTRAL
+        for liga, titulo in _ENCY.findall(pagina):
+            titulo = html.unescape(titulo).strip()
+            de_bebes = bool(_DE_BEBES.search(_plano(titulo)))
+            # Fuera de la página central, solo artículos de bebés: "Temblor esencial"
+            # es de adultos y diría algo falso de la barbilla que tiembla.
+            if not (central or de_bebes):
+                continue
+            toca = len(_raices(titulo) & buscadas)
+            puntos = toca + 1 + de_bebes
+            if toca and puntos > out.get(liga, {}).get("toca", 0):
+                out[liga] = {"liga": liga, "titulo": titulo, "toca": puntos}
+    return sorted(out.values(), key=lambda r: -r["toca"])
+
+
 def paginas(t: dict) -> list[dict]:
-    """Las páginas de las instituciones cuyo título toca la duda, la más cercana
-    primero. DuckDuckGo por sitio (menos de 1 s y sin cuota); si no da nada, la
-    búsqueda abierta de `expediente.web`."""
+    """Las páginas de las instituciones cuyo título toca el tema, la más cercana
+    primero. MedlinePlus por su buscador oficial (sin cuota) y DuckDuckGo por
+    sitio; si nada da, la búsqueda abierta de `expediente.web` (Groq)."""
     buscadas = expediente._palabras(t["busqueda"] + " " + t["titulo"])
     vistas, out = set(), []
+    for r in medlineplus(t):
+        vistas.add(_misma(r["liga"]))
+        out.append(r)
     for sitio in SITIOS:
         for r in expediente._web_duckduckgo(f"site:{sitio} {t['busqueda']}")[:8]:
             toca = len(expediente._palabras(r.get("titulo", "")) & buscadas)
@@ -205,13 +348,15 @@ def bloque(t: dict) -> str:
 
 # --- 3. La instrucción de un turno ----------------------------------------------
 
-EJEMPLO = ('{"id": "numeros", "tiempo": "numeros", "respaldo": "hecho", "texto": "Empieza cerca de las dos '
-           'semanas y llega a su punto más alto a las seis.", "camara": "plano", "visual": [{"objeto": '
-           '"Calendario", "casillas": 12, "marcada": 5, "marca": {"de": 0, "a": 1, "desde": 0.4, "hasta": 0.8}}, '
-           '{"objeto": "Bebe", '
-           '"escala": 0.5, "posicion": [1.4, 0, 0], "llora": 0.6}], "etiquetas": [{"titulo": "Semana seis", '
-           '"subtitulo": "Academia Americana de Pediatría", "desde": 0.45, "hasta": 0.95}], "claves": '
-           '["dos", "semanas", "seis"]}')
+# Con momentos amarrados a la voz y un gráfico (18/11/2026): Claude copia la forma
+# del ejemplo más que la de las reglas.
+EJEMPLO = ('{"id": "numeros", "tiempo": "numeros", "respaldo": "hecho", "paso": "Cuándo", "texto": "Empieza cerca '
+           'de las dos semanas y llega a su punto más alto a las seis.", "camara": "plano", "visual": [{"objeto": '
+           '"Calendario", "casillas": 12, "marcada": 5, "marca": {"de": 0, "a": 1, "desde": "seis"}}, '
+           '{"objeto": "Bebe", "escala": 0.5, "posicion": [0.6, -0.5, 0.4], "llora": {"de": 0.2, "a": 0.8, '
+           '"desde": "alto"}}], "graficos": [{"tipo": "numero", "valor": 6, "unidad": "semanas", "titulo": "El pico", '
+           '"desde": "seis"}], "etiquetas": [{"titulo": "Desde la semana dos", "subtitulo": "Academia Americana de '
+           'Pediatría", "desde": "dos semanas"}], "claves": ["dos", "semanas", "seis"]}')
 
 
 def _catalogo() -> str:
@@ -238,6 +383,7 @@ def instruccion(t: dict) -> str:
              .replace("<<PROTAGONISTAS>>", "; ".join(f"{k} ({v})" for k, v in formula.PROTAGONISTAS.items()))
              .replace("<<CAMARAS>>", "; ".join(f"{k} ({v})" for k, v in formula.CAMARAS.items())))
     return (texto
+            + (INSTRUCCION_ASI_PASA if t.get("enfoque") == "asipasa" else "")
             + "UNA ESCENA COMPLETA, DE EJEMPLO (todas llevan estas mismas llaves)\n" + EJEMPLO + "\n\n"
             + "TU RESPUESTA\nSOLO este objeto JSON, sin texto antes ni después y sin ```:\n{" + molde.rstrip()
             + "\n\n" + bloque(t))
@@ -311,6 +457,16 @@ def problemas(guion: dict, t: dict) -> list[str]:
     """La revisión del canal, más una que solo se puede hacer aquí: que las ligas
     de las fuentes sean páginas que de verdad se leyeron."""
     out = formula.problemas(guion)
+    if t.get("enfoque") == "asipasa":
+        # La regla de "dudas" (abrir con la pregunta del primerizo) aquí es al revés.
+        out = [p for p in out if "la primera escena es la PREGUNTA" not in p]
+        if "?" in str(guion.get("titulo", "")):
+            out.append("titulo: en «así pasa» el título es una afirmación, «Esto pasa cuando tu bebé …», sin "
+                       "signos de pregunta")
+        primera = next((e for e in guion.get("escenas") or [] if e.get("tiempo") == "pregunta"), None)
+        if primera and str(primera.get("texto", "")).lstrip().startswith("¿"):
+            out.append(f'{primera.get("id")}: en «así pasa» la voz abre con la afirmación del título '
+                       "(«Esto pasa cuando tu bebé …»), no con una pregunta")
     leidas = {_misma(n["liga"]) for n in t["notas"]}
     for eid, fuente in ((guion.get("_schema") or {}).get("fuentes") or {}).items():
         for liga in re.findall(r"https?://[^\s,;)\"']+", str(fuente)):
