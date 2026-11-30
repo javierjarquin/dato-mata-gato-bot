@@ -1093,6 +1093,15 @@ def repartir_redes(n: int, hechos: dict[str, int] | None = None) -> list[tuple[s
 
 
 ESPERA_IA_GRATIS_MIN = int(os.getenv("FABRICA_ESPERA_IA_GRATIS_MIN") or 60)
+# Cuando el expediente sí trae temas pero Claude los rechaza todos (no cumplen la
+# fórmula: sin vistas, sin cita textual...), esa fórmula espera más: cada intento
+# en vano cuesta ~300 mil tokens (29/11/2026: el lote todos-20261122-2156 lo
+# intentó ~30 veces sin sacar un guion de polémica).
+ESPERA_SIN_GUION_MIN = int(os.getenv("FABRICA_ESPERA_SIN_GUION_MIN") or 180)
+# El respaldo de "redes" (29/11/2026, Javier): lo que la polémica o el tema
+# viral no alcanzan a escribir se llena con noticia local de este tema de
+# cercanía (los dos videos con más vistas del canal fueron de Cancún).
+RESPALDO_REDES = "cancun"
 
 
 def esperando_ia_gratis(estado: dict, ahora: datetime) -> bool:
@@ -1195,12 +1204,15 @@ def escribir_tanda(estado: dict) -> tuple[list[str], str | None]:
         # filtró (últimos 3 días, sin repetir); si no hay, esa fórmula espera
         # ESPERA_IA_GRATIS_MIN y Claude no sale a buscar (Javier, 29/10/2026).
         sin_frescos = estado.setdefault("sin_temas_frescos", {})
+        respaldo = 0  # lo que polémica/viral no escribieron: va a noticia local
         for formato, total in plan:
             if (cuando := sin_frescos.get(formato)) and \
                     datetime.now() < datetime.fromisoformat(cuando) + timedelta(minutes=ESPERA_IA_GRATIS_MIN):
+                respaldo += total
                 continue
             funcion, vig = FORMULAS_REDES[formato]
             escribir = globals()[funcion]
+            pendiente = total
             for cant in en_sesiones(total):
                 try:
                     guiones, usadas = asyncio.run(escribir(_Avisador(), estado.get("tema") or None, cant))
@@ -1211,14 +1223,42 @@ def escribir_tanda(estado: dict) -> tuple[list[str], str | None]:
                 except expediente.SinTemasFrescos as exc:
                     sin_frescos[formato] = datetime.now().isoformat(timespec="minutes")
                     telegram(f"🗓️ Fábrica {estado['lote']}: {formato} sin temas nuevos ({str(exc)[:300]}). "
-                             f"Claude no busca por su cuenta; reintento en {ESPERA_IA_GRATIS_MIN} min.")
+                             f"Claude no busca por su cuenta; reintento en {ESPERA_IA_GRATIS_MIN} min"
+                             + (" y mientras, noticia local." if estado["formato"] == "redes" else "."))
+                    respaldo += pendiente
+                    break
+                sesiones += usadas
+                escritos = [g["slug"] for g in guiones if g.get("slug")]
+                for s in escritos:
+                    nuevos.append(s)
+                    vigencias[s] = vig
+                estado["guiones_pedidos"] += cant
+                if not escritos:
+                    # Hubo temas, pero ninguno cumplió la fórmula: no se insiste.
+                    # Se guarda como si el último intento fuera más tarde, para
+                    # que la espera total sea ESPERA_SIN_GUION_MIN.
+                    sin_frescos[formato] = (datetime.now() + timedelta(
+                        minutes=ESPERA_SIN_GUION_MIN - ESPERA_IA_GRATIS_MIN)).isoformat(timespec="minutes")
+                    telegram(f"🗓️ Fábrica {estado['lote']}: Claude no encontró {formato} que cumpla la "
+                             f"fórmula; no lo vuelvo a pedir en {ESPERA_SIN_GUION_MIN // 60} h"
+                             + (" y mientras, noticia local." if estado["formato"] == "redes" else "."))
+                    respaldo += pendiente
                     break
                 sin_frescos.pop(formato, None)
+                pendiente -= cant
+        if respaldo and estado["formato"] == "redes":
+            for cant in en_sesiones(respaldo):
+                try:
+                    guiones, usadas = asyncio.run(_guiones_de_cercania(_Avisador(), RESPALDO_REDES, cant))
+                except bot.LimiteDeClaude as exc:
+                    return cortada(exc, "")
+                except expediente.SinCuotaGratis as exc:
+                    return sin_cuota_gratis(exc)
                 sesiones += usadas
                 for g in guiones:
                     if g.get("slug"):
                         nuevos.append(g["slug"])
-                        vigencias[g["slug"]] = vig
+                        vigencias[g["slug"]] = ""
                 estado["guiones_pedidos"] += cant
         return nuevos, None
     if estado.get("formato", "cercania") == "cercania":

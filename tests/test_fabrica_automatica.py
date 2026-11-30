@@ -193,7 +193,7 @@ def test_lotegrande_con_dias_programa_la_publicacion(tmp_path, monkeypatch):
     update = SimpleNamespace(effective_chat=SimpleNamespace(id=1),
                              message=SimpleNamespace(reply_text=responder))
     asyncio.run(bot.cmd_lotegrande(update, SimpleNamespace(args=["10", "3"])))
-    e = json.loads(next(tmp_path.glob("todos-*/estado.json")).read_text(encoding="utf-8"))
+    e = json.loads(next(tmp_path.glob("redes-*/estado.json")).read_text(encoding="utf-8"))
     assert e["objetivo"] == 10  # antes el 3 pisaba al 10
     assert publicaciones == [(e["lote"], 10, 3)]
     assert "se sube a TikTok" in respuestas[0]
@@ -204,9 +204,10 @@ def test_lotegrande_con_dias_programa_la_publicacion(tmp_path, monkeypatch):
     assert respuestas[-1].startswith("Uso:") and len(publicaciones) == 1
 
 
-def test_lotegrande_solo_con_cantidad_es_todos(tmp_path, monkeypatch):
+def test_lotegrande_con_todos_es_uno_de_cada_formato(tmp_path, monkeypatch):
     """06/11/2026, Javier: "el lote grande tiene que generar cualquiera de los
-    formatos que tenemos, no solo de noticias... si te pido 5 es uno de cada formato"."""
+    formatos que tenemos, no solo de noticias... si te pido 5 es uno de cada formato".
+    Desde el 29/11/2026 eso va con "todos"; el default volvió a redes."""
     monkeypatch.setattr(fabrica, "RAIZ", tmp_path)
     monkeypatch.setattr(bot, "_authorized", lambda chat: True)
     import subprocess
@@ -218,7 +219,78 @@ def test_lotegrande_solo_con_cantidad_es_todos(tmp_path, monkeypatch):
 
     update = SimpleNamespace(effective_chat=SimpleNamespace(id=1),
                              message=SimpleNamespace(reply_text=responder))
-    asyncio.run(bot.cmd_lotegrande(update, SimpleNamespace(args=["5"])))
+    asyncio.run(bot.cmd_lotegrande(update, SimpleNamespace(args=["5", "todos"])))
     e = json.loads(next(tmp_path.glob("todos-*/estado.json")).read_text(encoding="utf-8"))
     assert (e["formato"], e["objetivo"]) == ("todos", 5)
     assert "×" not in respuestas[0] and "lo que no te dicen" in respuestas[0]
+
+
+def test_lotegrande_solo_con_cantidad_es_redes(tmp_path, monkeypatch):
+    """29/11/2026, Javier: "el actual no es tan viral, mejor regresemos al que sí funciona"."""
+    monkeypatch.setattr(fabrica, "RAIZ", tmp_path)
+    monkeypatch.setattr(bot, "_authorized", lambda chat: True)
+    import subprocess
+    monkeypatch.setattr(subprocess, "Popen", lambda args, **k: None)
+    respuestas = []
+
+    async def responder(texto, **_):
+        respuestas.append(texto)
+
+    update = SimpleNamespace(effective_chat=SimpleNamespace(id=1),
+                             message=SimpleNamespace(reply_text=responder))
+    asyncio.run(bot.cmd_lotegrande(update, SimpleNamespace(args=["10"])))
+    e = json.loads(next(tmp_path.glob("redes-*/estado.json")).read_text(encoding="utf-8"))
+    assert (e["formato"], e["objetivo"]) == ("redes", 10)
+    assert "Cancún" in respuestas[0]
+
+
+def _falsas(monkeypatch, sin_guion=(), sin_temas=()):
+    pedidos = []
+
+    def falso(formula):
+        async def escribir(avisador, tema, cant, ligera=None, vigencia=None):
+            pedidos.append((formula, tema, cant))
+            if formula in sin_temas:
+                raise fabrica.expediente.SinTemasFrescos("nada de los últimos 3 días")
+            if formula in sin_guion:
+                return [], ["s"]  # hubo temas, Claude los rechazó todos
+            return [{"slug": f"guion-{formula}-{len(pedidos)}-{i}"} for i in range(cant)], ["s"]
+        return escribir
+
+    for nombre, formula in [("_guiones_de_polemica", "polemica"), ("_guiones_virales", "viral"),
+                            ("_guiones_comparativa", "comparativa"), ("_guiones_de_cercania", "cercania")]:
+        monkeypatch.setattr(fabrica, nombre, falso(formula))
+    monkeypatch.setattr(fabrica, "telegram", lambda *a, **k: None)
+    return pedidos
+
+
+def test_redes_sin_guion_de_polemica_se_llena_con_cancun_y_no_insiste(monkeypatch):
+    """29/11/2026: la polémica salía en cero ~30 veces seguidas (~300 mil tokens cada una)."""
+    from datetime import datetime
+    pedidos = _falsas(monkeypatch, sin_guion={"polemica"})
+    estado = {"objetivo": 20, "videos": {}, "guiones_pedidos": 0, "formato": "redes", "por_tanda": 5,
+              "lote": "redes-x"}
+    nuevos, limite = fabrica.escribir_tanda(estado)
+    assert limite is None and len(nuevos) == 3 + 2  # viral 2 + comparativa 1 + Cancún 2
+    assert ("cercania", "cancun", 2) in pedidos
+    assert datetime.fromisoformat(estado["sin_temas_frescos"]["polemica"]) > datetime.now()  # 3 h en total
+    pedidos.clear()
+    fabrica.escribir_tanda(estado)  # la tanda siguiente ya no pide polémica
+    assert not any(f == "polemica" for f, _, _ in pedidos)
+    assert any(f == "cercania" for f, _, _ in pedidos)
+
+
+def test_redes_sin_temas_frescos_tambien_va_a_cancun(monkeypatch):
+    pedidos = _falsas(monkeypatch, sin_temas={"polemica", "viral"})
+    estado = {"objetivo": 20, "videos": {}, "guiones_pedidos": 0, "formato": "redes", "por_tanda": 5,
+              "lote": "redes-x"}
+    nuevos, _ = fabrica.escribir_tanda(estado)
+    assert [p for p in pedidos if p[0] == "cercania"] and len(nuevos) == 1 + 4  # comparativa + Cancún
+
+
+def test_un_lote_solo_de_polemica_no_cambia_de_formula(monkeypatch):
+    pedidos = _falsas(monkeypatch, sin_guion={"polemica"})
+    estado = {"objetivo": 20, "videos": {}, "guiones_pedidos": 0, "formato": "polemica", "por_tanda": 2,
+              "lote": "polemica-x"}
+    nuevos, _ = fabrica.escribir_tanda(estado)
+    assert nuevos == [] and not any(f == "cercania" for f, _, _ in pedidos)
