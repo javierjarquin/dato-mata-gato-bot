@@ -180,3 +180,32 @@ def test_programa_por_adelantado_menos_lo_en_vivo():
                                          ("2026-12-01 19:00", "guardado")]
     todo = fb.lugares_por_programar({"videos": {}, "lugares": {}}, datetime(2026, 11, 30, 12, 50), lugares, 0, set())
     assert [k for k, _, _ in todo] == ["2026-11-30 19:00"]  # 13:00 está a menos de 20 min
+
+
+def test_lo_que_ya_esta_en_la_pagina_no_se_repite(tmp_path, monkeypatch):
+    """29/11/2026, Javier: "lleva un conteo... para que no cometas el error de repetir"."""
+    c = fb.pz.Canal("datomatagato")
+    c.raiz = tmp_path
+    monkeypatch.setattr(fb, "registro_de", lambda canal: tmp_path / "facebook_publicados.json")
+    pagina = {"data": [{"id": "1", "title": "Caso Gisela Mota", "created_time": "2026-11-30T01:00:00+0000"},
+                       {"id": "2", "title": "", "description": "El día que Yucatán mató a los dinosaurios\n\n#x"},
+                       {"id": "3", "title": "Caso Ariadna Fernanda (3/3)"}]}
+    monkeypatch.setattr(fb, "graph", lambda *a, **k: pagina)
+    reg = {"videos": {"casoariadnafernanda33": {"videoId": "3"}}, "lugares": {}}
+    assert fb.sincronizar(c, "pag", "tok", reg) == 2
+    assert {"casogiselamota", "eldiaqueyucatanmatoalosdinosaurios"} <= set(reg["videos"])
+    assert fb.sincronizar(c, "pag", "tok", reg) == 0  # la segunda vez no anota nada
+
+
+def test_guardia_no_sube_lo_que_ya_esta_en_el_registro(tmp_path, monkeypatch):
+    ruta = tmp_path / "facebook_publicados.json"
+    ruta.write_text(json.dumps({"videos": {"casox": {"videoId": "9"}}, "lugares": {}}), encoding="utf-8")
+    monkeypatch.setattr(fb, "registro_de", lambda canal: ruta)
+    g = tmp_path / "g.json"
+    g.write_text(json.dumps({"titulo": "Caso X"}), encoding="utf-8")
+    subidos = []
+    monkeypatch.setattr(fb, "publicar_reel", lambda *a, **k: subidos.append(a) or "nuevo")
+    cola = [(tmp_path / "casox.mp4", g)]
+    assert fb._subir(fb.pz.Canal("datomatagato"), ("p", "t"), {"videos": {}, "lugares": {}}, cola,
+                     "2026-12-01 10:00", "guardado", None) is True
+    assert subidos == [] and cola == []

@@ -359,6 +359,45 @@ def lugares_por_programar(reg: dict, ahora: datetime, lugares: list[tuple[str, s
     return out
 
 
+def sincronizar(c: pz.Canal, pagina: str, token: str, reg: dict) -> int:
+    """Lo que YA está publicado en la página entra al registro, aunque no lo haya
+    subido este programa (p. ej. lo de julio con illustrated-narrator): así nunca se
+    repite un video (Javier, 29/11/2026). Se reconoce por el título, o por la primera
+    línea de la descripción si el Reel no tiene título."""
+    ids = {v.get("videoId") for v in reg["videos"].values()}
+    nuevos, url, campos = 0, f"{GRAPH}/{pagina}/videos", {"fields": "id,title,description,created_time",
+                                                           "limit": 100, "access_token": token}
+    for _ in range(10):  # 1000 videos
+        try:
+            r = graph("GET", url, campos)
+        except ErrorMeta as e:
+            print(f"  (sincronizar con la página: {e})")
+            break
+        for x in r.get("data", []):
+            nombre = (x.get("title") or (x.get("description") or "").split("\n")[0]).strip()
+            base = pz.normalizar(nombre)
+            if base and base not in reg["videos"] and x["id"] not in ids:
+                reg["videos"][base] = {"videoId": x["id"], "titulo": nombre, "sale": x.get("created_time", "")[:16],
+                                       "url": f"https://www.facebook.com/reel/{x['id']}",
+                                       "publicado": "ya estaba en la página"}
+                nuevos += 1
+        url, campos = (r.get("paging") or {}).get("next"), None
+        if not url:
+            break
+    if nuevos:
+        pz.guardar_json(registro_de(c), reg)
+        print(f"  {nuevos} videos que ya estaban en la página quedan anotados (no se repiten)")
+    return nuevos
+
+
+def conteo(c: pz.Canal, reg: dict) -> dict:
+    ya = datetime.now(pz.TZ).replace(tzinfo=None).isoformat(timespec="minutes")
+    publicados = [v for v in reg["videos"].values() if v.get("sale", "") <= ya]
+    programados = sorted((v for v in reg["videos"].values() if v.get("sale", "") > ya), key=lambda v: v["sale"])
+    return {"publicados": len(publicados), "programados": len(programados), "pendientes": len(candidatos(c, reg)),
+            "ultimo_programado": programados[-1]["sale"] if programados else None, "proximos": programados[:5]}
+
+
 def _subir(c: pz.Canal, cred: tuple[str, str], reg: dict, cola: list, clave: str, tipo: str,
            cuando: datetime | None) -> bool:
     """Sube el video que toca a ese horario: ya (cuando=None) o programado en Facebook.
@@ -366,6 +405,11 @@ def _subir(c: pz.Canal, cred: tuple[str, str], reg: dict, cola: list, clave: str
     mp4, guion = primera_parte(cola[-1] if tipo == "nuevo" else cola[0], cola)
     cola.remove((mp4, guion))
     titulo = titulo_guion(guion)
+    # Última revisión contra el registro en disco: nunca dos veces el mismo video.
+    en_disco = pz.leer_json(registro_de(c), {"videos": {}})["videos"]
+    if pz.base_video(mp4) in en_disco or pz.normalizar(titulo) in en_disco:
+        print(f"  ya estaba en Facebook, lo salto: {titulo[:60]}")
+        return True
     datos = json.loads(guion.read_text(encoding="utf-8"))
     try:
         vid = publicar_reel(*cred, mp4, titulo, texto_facebook(c.nombre, datos), programar=cuando)
@@ -407,6 +451,7 @@ def una_vuelta(c: pz.Canal, confirmar: bool, adelantar: bool) -> None:
     reg = pz.leer_json(registro_de(c), {"videos": {}, "lugares": {}})
     ahora = datetime.now(pz.TZ).replace(tzinfo=None)
     if confirmar:
+        sincronizar(c, *cred, reg)
         comentarios_pendientes(c, cred[1], reg)
         if ahora.hour >= 23 and reg.get("metricas_dia") != ahora.date().isoformat():
             try:
@@ -637,7 +682,7 @@ def main() -> None:
         sys.stdout = sys.stderr = open(pz.ENTRADA_BASE / "facebook.log", "a", encoding="utf-8", buffering=1)
         print(f"--- {datetime.now(pz.TZ).isoformat(timespec='minutes')}")
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("accion", nargs="?", choices=["token", "metricas", "instalar", "desinstalar"])
+    ap.add_argument("accion", nargs="?", choices=["token", "metricas", "estado", "instalar", "desinstalar"])
     ap.add_argument("token_usuario", nargs="?")
     ap.add_argument("--canal", choices=sorted(pz.CANALES), help="default: los dos")
     ap.add_argument("--pagina", help="con `token`: parte del nombre de la página")
@@ -656,6 +701,15 @@ def main() -> None:
             sys.exit("--pagina va con --canal")
         canales = [pz.Canal(a.canal)] if a.canal else [pz.Canal(n) for n in sorted(pz.CANALES)]
         return sacar_token(canales, a.token_usuario, a.pagina)
+    if a.accion == "estado":
+        for nombre in ([a.canal] if a.canal else sorted(pz.CANALES)):
+            c = pz.Canal(nombre)
+            n = conteo(c, pz.leer_json(registro_de(c), {"videos": {}, "lugares": {}}))
+            print(f"{nombre}: {n['publicados']} publicados · {n['programados']} programados en Facebook "
+                  f"(hasta {n['ultimo_programado'] or '—'}) · {n['pendientes']} por subir")
+            for v in n["proximos"]:
+                print(f"   {v['sale']}  {v.get('titulo', '')[:70]}")
+        return None
     if a.accion == "metricas":
         for nombre in ([a.canal] if a.canal else sorted(pz.CANALES)):
             c = pz.Canal(nombre)
