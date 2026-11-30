@@ -168,3 +168,15 @@ def test_horarios_y_filtro_por_canal(tmp_path, monkeypatch):
     reg = {"videos": {}, "lugares": {"2026-11-30 10:00": {"video": "a"}, "2026-11-30 13:00": {"video": "b"}}}
     assert fb.lugar_de_hoy(reg, datetime(2026, 11, 30, 19, 0), False, fb.lugares_de(dmg)) == \
         ("2026-11-30 19:00", "guardado")  # el tercero del día
+
+
+def test_programa_por_adelantado_menos_lo_en_vivo():
+    """29/11/2026: Facebook publica solo lo programado (hasta 29 días); "nuevo" de DMG va en vivo."""
+    lugares = [("10:00", "guardado"), ("13:00", "nuevo"), ("19:00", "guardado")]
+    reg = {"videos": {}, "lugares": {"2026-11-30 10:00": {"video": "x", "programado_fb": True}}}
+    ahora = datetime(2026, 11, 29, 21, 0)
+    f = fb.lugares_por_programar(reg, ahora, lugares, 2, {"nuevo"})
+    assert [(k, t) for k, t, _ in f] == [("2026-11-30 19:00", "guardado"), ("2026-12-01 10:00", "guardado"),
+                                         ("2026-12-01 19:00", "guardado")]
+    todo = fb.lugares_por_programar({"videos": {}, "lugares": {}}, datetime(2026, 11, 30, 12, 50), lugares, 0, set())
+    assert [k for k, _, _ in todo] == ["2026-11-30 19:00"]  # 13:00 está a menos de 20 min

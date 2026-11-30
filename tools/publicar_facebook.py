@@ -56,7 +56,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from dotenv import dotenv_values
@@ -153,14 +153,27 @@ def graph(metodo: str, url: str, campos: dict | None = None, cuerpo: bytes | Non
             raise ErrorMeta(f"{e.code}: {texto[:500]}") from None
 
 
-def publicar_reel(pagina: str, token: str, video: Path, titulo: str, texto: str) -> str:
+def publicar_reel(pagina: str, token: str, video: Path, titulo: str, texto: str,
+                  programar: datetime | None = None) -> str:
+    """Sube el Reel y lo publica ya, o lo deja programado en Facebook para `programar`
+    (hora de México, sin zona)."""
     base = f"{GRAPH}/{pagina}/video_reels"
     vid = graph("POST", base, {"upload_phase": "start", "access_token": token})["video_id"]
-    subida = graph("POST", f"{RUPLOAD}/{vid}", cuerpo=video.read_bytes(), timeout=900, cabeceras={
-        "Authorization": f"OAuth {token}", "offset": "0", "file_size": str(video.stat().st_size)})
+    for intento in range(3):  # 29/11/2026: un corte de SSL a media subida tumbaba la vuelta
+        try:
+            subida = graph("POST", f"{RUPLOAD}/{vid}", cuerpo=video.read_bytes(), timeout=900, cabeceras={
+                "Authorization": f"OAuth {token}", "offset": "0", "file_size": str(video.stat().st_size)})
+            break
+        except OSError:
+            if intento == 2:
+                raise
+            time.sleep(10)
     if not subida.get("success"):
         raise ErrorMeta(f"subida sin éxito: {subida}")
-    fin = graph("POST", base, {"upload_phase": "finish", "video_id": vid, "video_state": "PUBLISHED",
+    estado = ({"video_state": "SCHEDULED",
+               "scheduled_publish_time": str(int(programar.replace(tzinfo=pz.TZ).timestamp()))}
+              if programar else {"video_state": "PUBLISHED"})
+    fin = graph("POST", base, {"upload_phase": "finish", "video_id": vid, **estado,
                                "title": titulo, "description": texto, "is_ai_generated": "true",
                                "access_token": token})
     if not fin.get("success"):
@@ -312,6 +325,80 @@ def lugar_de_hoy(reg: dict, ahora: datetime, adelantar: bool,
     return None
 
 
+# Programado en Facebook (29/11/2026, Javier: "que no tengamos que tener todo el
+# tiempo la PC"): Meta publica sola un Reel con video_state=SCHEDULED. Acepta
+# hasta 29 días adelante (60 lo rechaza, medido) y pide 10 min de margen. Los
+# horarios cuyo tipo esté en FACEBOOK_EN_VIVO (Dato Mata Gato: "nuevo") NO se
+# programan: se publican a su hora con la PC prendida, para que lo recién
+# generado no espere un mes detrás de lo ya programado.
+DIAS_ADELANTE = 28
+MARGEN_PROGRAMAR = timedelta(minutes=20)
+PROGRAMAR_POR_VUELTA = 8   # ~15 s por Reel; la siguiente vuelta sigue donde quedó
+
+
+def dias_adelante(c: pz.Canal) -> int:
+    return int(env_canal(c).get("FACEBOOK_DIAS_ADELANTE") or DIAS_ADELANTE)
+
+
+def en_vivo(c: pz.Canal) -> set[str]:
+    return {t.strip() for t in (env_canal(c).get("FACEBOOK_EN_VIVO") or "").split(",") if t.strip()}
+
+
+def lugares_por_programar(reg: dict, ahora: datetime, lugares: list[tuple[str, str]], dias: int,
+                          vivos: set[str]) -> list[tuple[str, str, datetime]]:
+    """Los horarios libres de hoy a `dias` días, en orden, que se pueden dejar programados."""
+    out = []
+    for d in range(dias + 1):
+        dia = (ahora + timedelta(days=d)).date().isoformat()
+        for hora, tipo in lugares:
+            cuando = datetime.fromisoformat(f"{dia}T{hora}")
+            estado = reg["lugares"].get(f"{dia} {hora}", {})
+            if tipo in vivos or cuando <= ahora + MARGEN_PROGRAMAR or estado.get("video") or estado.get("perdido"):
+                continue
+            out.append((f"{dia} {hora}", tipo, cuando))
+    return out
+
+
+def _subir(c: pz.Canal, cred: tuple[str, str], reg: dict, cola: list, clave: str, tipo: str,
+           cuando: datetime | None) -> bool:
+    """Sube el video que toca a ese horario: ya (cuando=None) o programado en Facebook.
+    Lo saca de `cola`. False si falló (y lo anota, con aviso al primer intento)."""
+    mp4, guion = primera_parte(cola[-1] if tipo == "nuevo" else cola[0], cola)
+    cola.remove((mp4, guion))
+    titulo = titulo_guion(guion)
+    datos = json.loads(guion.read_text(encoding="utf-8"))
+    try:
+        vid = publicar_reel(*cred, mp4, titulo, texto_facebook(c.nombre, datos), programar=cuando)
+    except Exception as e:  # noqa: BLE001
+        estado = reg["lugares"].setdefault(clave, {})
+        estado["intentos"] = estado.get("intentos", 0) + 1
+        estado["error"] = str(e)[:500]
+        if estado["intentos"] >= INTENTOS_MAX:
+            estado["perdido"] = True
+        pz.guardar_json(registro_de(c), reg)
+        print(f"  ✗ {clave} {mp4.name}: {e}")
+        if estado["intentos"] == 1 or estado.get("perdido"):
+            telegram(c, f"❌ Facebook ({c.nombre}) no pudo {'programar' if cuando else 'publicar'} «{titulo}» "
+                        f"({clave})" + (" — me rindo con ese lugar" if estado.get("perdido") else
+                                        ", reintento en 15 min")
+                        + f".\n\n{e}" + ("\n\nSi dice 190 / OAuth, hay que renovar el token de la página."
+                                         if "190" in str(e) or "OAuth" in str(e) else ""))
+        return False
+    base = pz.base_video(mp4)
+    sale = (cuando or datetime.now(pz.TZ).replace(tzinfo=None)).isoformat(timespec="minutes")
+    com = comentario_fuentes(datos)
+    reg["videos"][base] = {"videoId": vid, "url": f"https://www.facebook.com/reel/{vid}", "lugar": clave,
+                           "titulo": titulo, "archivo": str(mp4), "sale": sale,
+                           "publicado": "programado en Facebook" if cuando else sale,
+                           **({"comentario": com, "comentario_estado": "pendiente"} if com else {})}
+    reg["lugares"][clave] = {"video": base, "videoId": vid, **({"programado_fb": True} if cuando else {})}
+    pz.guardar_json(registro_de(c), reg)
+    print(f"  {'📅' if cuando else '✓'} {clave} ({tipo}) {titulo[:60]}  https://www.facebook.com/reel/{vid}")
+    if not cuando:
+        telegram(c, f"✅ Publicado en Facebook ({clave[-5:]}): {titulo}\nhttps://www.facebook.com/reel/{vid}")
+    return True
+
+
 def una_vuelta(c: pz.Canal, confirmar: bool, adelantar: bool) -> None:
     cred = credenciales(c)
     if not cred:
@@ -329,59 +416,44 @@ def una_vuelta(c: pz.Canal, confirmar: bool, adelantar: bool) -> None:
             except Exception as e:  # noqa: BLE001 -- las métricas nunca frenan la publicación
                 print(f"  (métricas: {e})")
     cola = candidatos(c, reg)
-    hechos_hoy = [k for k, v in reg["lugares"].items() if k.startswith(ahora.date().isoformat()) and v.get("video")]
     lugares = lugares_de(c)
-    print(f"{c.nombre}: {len(cola)} videos sin publicar en Facebook; hoy van {len(hechos_hoy)} de {len(lugares)}")
-    lugar = lugar_de_hoy(reg, ahora, adelantar, lugares)
-    if not lugar:
-        print("  nada toca todavía")
-        return
-    clave, tipo = lugar
-    if not cola:
-        print(f"  {clave}: no hay videos")
-        return
-    mp4, guion = primera_parte(cola[-1] if tipo == "nuevo" else cola[0], cola)
-    titulo = titulo_guion(guion)
-    datos = json.loads(guion.read_text(encoding="utf-8"))
-    texto = texto_facebook(c.nombre, datos)
-    print(f"  {clave} ({tipo}): {mp4.name}")
+    hechos_hoy = [k for k, v in reg["lugares"].items() if k.startswith(ahora.date().isoformat()) and v.get("video")]
+    futuros = lugares_por_programar(reg, ahora, lugares, dias_adelante(c), en_vivo(c))
+    programados = sum(1 for k, v in reg["lugares"].items() if v.get("programado_fb") and k > ahora.isoformat(" "))
+    print(f"{c.nombre}: {len(cola)} videos sin subir a Facebook; hoy van {len(hechos_hoy)} de {len(lugares)}; "
+          f"{programados} programados en Facebook; {len(futuros)} horarios libres por programar")
+    ahora_toca = lugar_de_hoy(reg, ahora, adelantar, lugares)
     if not confirmar:
-        print("\n" + "\n".join("    | " + l for l in texto.splitlines()))
-        if (com := comentario_fuentes(datos)):
-            print("    primer comentario:\n" + "\n".join("    | " + l for l in com.splitlines()))
+        if ahora_toca and cola:
+            mp4, guion = primera_parte(cola[-1] if ahora_toca[1] == "nuevo" else cola[0], cola)
+            print(f"  ya: {ahora_toca[0]} ({ahora_toca[1]}) {mp4.name}")
+            print("\n".join("    | " + l for l in texto_facebook(c.nombre, json.loads(
+                guion.read_text(encoding="utf-8"))).splitlines()))
+        for clave, tipo, _ in futuros[:PROGRAMAR_POR_VUELTA]:
+            print(f"  se programaría: {clave} ({tipo})")
         print("  Nada se envió (falta --confirmar).")
         return
     if not pz.tomar_candado(candado := c.raiz / "facebook_publicar.lock"):
         print("  otra corrida está publicando este canal")
         return
     try:
-        vid = publicar_reel(*cred, mp4, titulo, texto)
-    except Exception as e:  # noqa: BLE001
-        estado = reg["lugares"].setdefault(clave, {})
-        estado["intentos"] = estado.get("intentos", 0) + 1
-        estado["error"] = str(e)[:500]
-        if estado["intentos"] >= INTENTOS_MAX:
-            estado["perdido"] = True
-        pz.guardar_json(registro_de(c), reg)
-        print(f"  ✗ {e}")
-        if estado["intentos"] == 1 or estado.get("perdido"):
-            telegram(c, f"❌ Facebook ({c.nombre}) no pudo publicar «{titulo}»"
-                        + (" — me rindo con ese lugar" if estado.get("perdido") else ", reintento en 15 min")
-                        + f".\n\n{e}" + ("\n\nSi dice 190 / OAuth, hay que renovar el token de la página."
-                                         if "190" in str(e) or "OAuth" in str(e) else ""))
-        return
+        if ahora_toca and cola:
+            _subir(c, cred, reg, cola, ahora_toca[0], ahora_toca[1], None)
+        hechos = []
+        for clave, tipo, cuando in futuros[:PROGRAMAR_POR_VUELTA]:
+            if not cola:
+                print("  no quedan videos para programar")
+                break
+            if not _subir(c, cred, reg, cola, clave, tipo, cuando):
+                break
+            hechos.append(clave)
+        if hechos:
+            restantes = len(futuros) - len(hechos)
+            telegram(c, f"📅 Facebook ({c.nombre}): programé {len(hechos)} Reels, del {hechos[0]} al {hechos[-1]}. "
+                        "Facebook los publica solo aunque la PC esté apagada."
+                        + (f" Faltan {restantes} horarios; sigo en la próxima vuelta." if restantes and cola else ""))
     finally:
         candado.unlink(missing_ok=True)
-    url = f"https://www.facebook.com/reel/{vid}"
-    base = pz.base_video(mp4)
-    reg["videos"][base] = {"videoId": vid, "url": url, "lugar": clave, "titulo": titulo, "archivo": str(mp4),
-                           "publicado": datetime.now(pz.TZ).isoformat(timespec="minutes"),
-                           **({"comentario": comentario_fuentes(datos), "comentario_estado": "pendiente"}
-                              if comentario_fuentes(datos) else {})}
-    reg["lugares"][clave] = {"video": base, "videoId": vid}
-    pz.guardar_json(registro_de(c), reg)
-    print(f"  ✓ {url}")
-    telegram(c, f"✅ Publicado en Facebook ({clave[-5:]}): {titulo}\n{url}")
 
 
 def comentarios_pendientes(c: pz.Canal, token: str, reg: dict) -> None:
@@ -395,6 +467,8 @@ def comentarios_pendientes(c: pz.Canal, token: str, reg: dict) -> None:
     for base, v in reg["videos"].items():
         if v.get("comentario_estado") != "pendiente":
             continue
+        if v.get("sale", "") > datetime.now(pz.TZ).replace(tzinfo=None).isoformat(timespec="minutes"):
+            continue  # programado: el Reel todavía no sale
         try:
             r = graph("POST", f"{GRAPH}/{v['videoId']}/comments",
                       {"message": v["comentario"], "access_token": token})
@@ -452,7 +526,10 @@ def guardar_metricas(c: pz.Canal, token: str, reg: dict) -> Path:
     guiones = pz.indice_guiones(c)
     tipos = dict(lugares_de(c))
     filas = []
+    ya = datetime.now(pz.TZ).replace(tzinfo=None).isoformat(timespec="minutes")
     for base, v in reg["videos"].items():
+        if v.get("sale", "") > ya:
+            continue  # programado, todavía no sale
         archivo = Path(v.get("archivo", ""))
         g = guiones.get(pz.normalizar(v.get("titulo", "")))
         vigencia = str(((json.loads(g.read_text(encoding="utf-8")).get("_schema") or {}) if g else {})
