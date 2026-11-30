@@ -140,3 +140,17 @@ def test_comentario_con_las_ligas_de_las_fuentes():
     assert fb.comentario_fuentes(d).splitlines()[1:] == ["https://uno.mx/nota", "https://dos.gob.mx/x.html",
                                                           "https://tres.org/y"]
     assert fb.comentario_fuentes({"titulo": "sin fuentes"}) is None
+
+
+def test_token_encuentra_la_pagina_por_id_aunque_no_cambie_el_nombre(tmp_path, monkeypatch):
+    """29/11/2026: la página de papasia seguía llamándose "Construyeconia" en revisión."""
+    (tmp_path / ".env").write_text("META_APP_ID=a\nMETA_APP_SECRET=b\n")
+    (tmp_path / ".env.papasia").write_text("FACEBOOK_PAGE_ID=1033814663141820\n")
+    monkeypatch.setattr(fb.pz, "RAIZ_BOT", tmp_path)
+    respuestas = {"oauth/access_token": {"access_token": "largo"},
+                  "me/accounts": {"data": [{"id": "1033814663141820", "name": "Construyeconia", "access_token": "tp"},
+                                           {"id": "1135273543012455", "name": "Datomatagato", "access_token": "td"}]}}
+    monkeypatch.setattr(fb, "graph", lambda m, url, campos=None, **k: next(v for c, v in respuestas.items() if c in url))
+    fb.sacar_token([fb.pz.Canal("papasia"), fb.pz.Canal("datomatagato")], "corto", None)
+    assert "FACEBOOK_PAGE_TOKEN=tp" in (tmp_path / ".env.papasia").read_text(encoding="utf-8")
+    assert "FACEBOOK_PAGE_TOKEN=td" in (tmp_path / ".env").read_text(encoding="utf-8")

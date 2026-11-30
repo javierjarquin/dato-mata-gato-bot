@@ -494,7 +494,12 @@ def sacar_token(canales: list[pz.Canal], token_usuario: str, nombre_pagina: str 
         sys.exit("Ese usuario no administra ninguna página (o faltó marcar la página al dar permisos)")
     for c in canales:
         busca = pz.normalizar(nombre_pagina or PAGINA_DEL_CANAL[c.nombre])
-        elegida = [p for p in paginas if busca in pz.normalizar(p["name"])]
+        # Primero por ID (--pagina 1033… o el FACEBOOK_PAGE_ID ya anotado en el .env
+        # del canal): un cambio de nombre tarda días en revisión, y mientras la página
+        # de papasia seguía llamándose "Construyeconia" (29/11/2026).
+        por_id = nombre_pagina if (nombre_pagina or "").isdigit() else env_canal(c).get("FACEBOOK_PAGE_ID")
+        elegida = ([p for p in paginas if por_id and p["id"] == por_id]
+                   or [p for p in paginas if busca in pz.normalizar(p["name"])])
         if len(elegida) != 1:
             print(f"{c.nombre}: no encontré una sola página con «{busca}». Páginas que administra:")
             for p in paginas:
