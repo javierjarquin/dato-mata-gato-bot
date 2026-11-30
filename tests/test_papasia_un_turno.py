@@ -21,7 +21,10 @@ def test_la_instruccion_es_de_un_turno():
     assert "BIBLIOTECA" not in texto              # sin los modelos de tradiciones
     assert '"formato": "papasia"' in texto and "EXPEDIENTE" in texto
     assert TEMA["notas"][0]["liga"] in texto and "«El hipo es normal en los recién nacidos»" in texto
-    assert len(texto) < 12000
+    # 12 mil hasta el 17/11/2026; los momentos amarrados a la voz y los gráficos
+    # (18/11/2026, lo que pidió Javier con el video de referencia) suman ~2 mil
+    # letras, unos 600 tokens contra ~25 mil del guion entero.
+    assert len(texto) < 14500
 
 
 def test_el_ejemplo_de_escena_pasa_la_revision():

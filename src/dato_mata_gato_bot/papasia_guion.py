@@ -205,13 +205,15 @@ def bloque(t: dict) -> str:
 
 # --- 3. La instrucción de un turno ----------------------------------------------
 
-EJEMPLO = ('{"id": "numeros", "tiempo": "numeros", "respaldo": "hecho", "texto": "Empieza cerca de las dos '
-           'semanas y llega a su punto más alto a las seis.", "camara": "plano", "visual": [{"objeto": '
-           '"Calendario", "casillas": 12, "marcada": 5, "marca": {"de": 0, "a": 1, "desde": 0.4, "hasta": 0.8}}, '
-           '{"objeto": "Bebe", '
-           '"escala": 0.5, "posicion": [1.4, 0, 0], "llora": 0.6}], "etiquetas": [{"titulo": "Semana seis", '
-           '"subtitulo": "Academia Americana de Pediatría", "desde": 0.45, "hasta": 0.95}], "claves": '
-           '["dos", "semanas", "seis"]}')
+# Con momentos amarrados a la voz y un gráfico (18/11/2026): Claude copia la forma
+# del ejemplo más que la de las reglas.
+EJEMPLO = ('{"id": "numeros", "tiempo": "numeros", "respaldo": "hecho", "paso": "Cuándo", "texto": "Empieza cerca '
+           'de las dos semanas y llega a su punto más alto a las seis.", "camara": "plano", "visual": [{"objeto": '
+           '"Calendario", "casillas": 12, "marcada": 5, "marca": {"de": 0, "a": 1, "desde": "seis"}}, '
+           '{"objeto": "Bebe", "escala": 0.5, "posicion": [0.6, -0.5, 0.4], "llora": {"de": 0.2, "a": 0.8, '
+           '"desde": "alto"}}], "graficos": [{"tipo": "numero", "valor": 6, "unidad": "semanas", "titulo": "El pico", '
+           '"desde": "seis"}], "etiquetas": [{"titulo": "Desde la semana dos", "subtitulo": "Academia Americana de '
+           'Pediatría", "desde": "dos semanas"}], "claves": ["dos", "semanas", "seis"]}')
 
 
 def _catalogo() -> str:
