@@ -590,14 +590,13 @@ HELP_TEXT = """Comandos disponibles — flujo típico: /nuevovideo → mandar gu
   Ejemplo: /generar
   Requiere: haber mandado guion.json antes con /nuevovideo.
 
-/lotegrande [cantidad] [dia | 0-9] [tema | redes | cercania | variado]
-  DEFAULT (06/11/2026, prueba de un mes): TODOS los formatos rotando, uno de
-  cada uno: tema viral, caso (true crime), lo que no te dicen, tradiciones 3D,
-  serie en 3 partes (una parte por turno), polémica, comparativa y noticia
-  local. Si pides 5, salen 5 formatos distintos; el siguiente lote sigue donde
-  quedó este. Cada video llega con "Formato: X" para publicar parejo.
-  Con "redes": la mayoría polémica, el resto tema viral, y una de cada cinco
-  comparativa (ahora contra antes). De 2 en 2: escribe 2, los genera, sigue.
+/lotegrande [cantidad] [dia | 0-9] [tema | todos | redes | cercania | variado]
+  DEFAULT (29/11/2026, de vuelta a lo que funciona): REDES. La mayoría
+  polémica, el resto tema viral, y una de cada cinco comparativa (ahora contra
+  antes). Si no hay polémica o tema viral que cumpla la fórmula, esos lugares
+  se llenan con noticia local de Cancún y Quintana Roo, sin insistir.
+  Con "todos": los ocho formatos rotando, uno de cada uno (la prueba del
+  06/11). De 2 en 2: escribe 2, los genera, sigue.
   Claude busca de qué se está hablando; la fábrica escribe Y genera sola, sigue
   sola si se acaba la cuota, y cada video te llega aquí (se archiva sin
   publicar). Ejemplos: /lotegrande 10 · /lotegrande 20 0-9 (Claude de 0 a 9 h)
@@ -821,7 +820,7 @@ BOT_COMMANDS = [
     ("mitos", "Lote de mitos y leyendas [cantidad]"),
     ("completarlote", "Escribir lo que faltó del último lote (si se acabó la cuota)"),
     ("generarlote", "Generar los videos del último lote"),
-    ("lotegrande", "Lote grande: todos los formatos [cantidad] [días TikTok] [0-9] · redes · cercania · variado"),
+    ("lotegrande", "Lote grande: redes + Cancún [cantidad] [días TikTok] [0-9] · todos · cercania · variado"),
     ("temaviral", "Tema viral [cantidad] [tema] (sin tema, busca tendencias)"),
     ("polemica", "Polémica [cantidad] [tema] (cuando lo viral lo detonó una opinión)"),
     ("comparativa", "Comparativa [cantidad] [tema]: ahora vs antes, ¿quién lo hace mejor?"),
@@ -1166,20 +1165,21 @@ async def cmd_lote(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 async def cmd_lotegrande(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Lote grande. Uso: /lotegrande [cantidad] [dia | 0-9] [tema | cercania | variado]
 
-    Desde el 06/11/2026 el default es "todos": los ocho formatos rotando, uno de
-    cada uno (prueba de un mes; Javier: "si te pido 5 es uno de cada formato").
-    Del 20/10 al 06/11 fue la fábrica de REDES (3 polémica : 2 tema viral), que
-    sigue con "redes". Javier mandó "/lotegrande 10" esperando eso y le salió el
+    Desde el 29/11/2026 el default vuelve a ser "redes" (Javier: "el actual no es
+    tan viral, regresemos al que sí funciona"; sus videos con más vistas son
+    polémica, tema viral y noticia de Cancún), con respaldo de noticia local de
+    Cancún cuando no hay tema de redes. Del 06/11 al 29/11 fue "todos" (los ocho
+    formatos rotando, prueba de un mes), que sigue con "todos". Javier mandó "/lotegrande 10" esperando eso y le salió el
     lote viejo de crimen + trivia. Ese sigue con "variado" (solo ESCRIBE; generar
     es /generargrande). Con tema o "cercania", la fórmula de la contradicción local.
     """
     from dato_mata_gato_bot import instruccion_cercania
 
     temas = {clave: nombre for clave, nombre, _ in instruccion_cercania.TEMAS}
-    n, tema, horario, modo = _LOTE_GRANDE_DEFAULT, None, None, "todos"
-    uso = ("Uso: /lotegrande [cantidad] [0-9]       → todos los formatos, uno de cada uno, automático\n"
+    n, tema, horario, modo = _LOTE_GRANDE_DEFAULT, None, None, "redes"
+    uso = ("Uso: /lotegrande [cantidad] [0-9]       → redes: polémica + tema viral (respaldo: Cancún), automático\n"
            "     /lotegrande 10 3                   → 10 videos y se publican en TikTok en 3 días (3, 3 y 4)\n"
-           "     /lotegrande 10 dia redes           → polémica + tema viral (3:2), automático\n"
+           "     /lotegrande 10 dia todos           → los ocho formatos, uno de cada uno, automático\n"
            "     /lotegrande 10 dia notedicen       → lo que no te dicen, automático\n"
            "     /lotegrande 20 dia cercania [tema] → contradicción local, automático\n"
            "     /lotegrande 15 0-9 cancun          → contradicción local, Claude de 0 a 9 h\n"
@@ -1555,6 +1555,8 @@ async def _lotegrande_automatico(update: Update, n: int, horario: str, tema: str
             "• Mezcla: " + " + ".join(f"{k} {_NOMBRE_FORMULA[f]}" for f, k in mezcla)
             + " (las IA gratis buscan de qué se está hablando y arman el expediente; Claude solo "
               "escribe. Cada fórmula con su propia revisión)\n"
+            "• Si no hay polémica o tema viral que cumpla la fórmula, ese lugar se llena con noticia "
+            "local de Cancún y Quintana Roo, y esa fórmula espera 3 h antes de volver a intentarlo.\n"
             "• De 2 en 2: escribe 2 guiones, genera esos 2 videos y sigue con los siguientes. "
             f"Claude escribe {'todo el día' if not horario else f'solo de {horario} h'}, hasta "
             f"{_VIDEOS_POR_VENTANA} guiones por ventana de 5 h.\n"
